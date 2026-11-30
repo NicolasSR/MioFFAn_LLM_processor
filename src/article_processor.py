@@ -8,7 +8,7 @@ import re
 from lxml import html
 
 from src.lib.html_utils import parse_html, extract_and_substitute_mathml_elements, get_text_and_eq_per_dfs_elem
-from src.lib.equation_utils import mathml_to_latex, get_slt_str_from_mathml_str
+from src.lib.equation_utils import mathml_to_latex, get_slt_str_from_mathml_str, search_slt_in_doc_slt
 from src.lib.chunking_strategies import chunk_by_section, chunk_by_length, ChunkDict
 
 logger = logging.getLogger(__name__)
@@ -201,7 +201,7 @@ class ArticleProcessor():
 
     def get_extract_id(self, extract: ExtractDict | None = None):
         if extract is not None:
-            logger.warining("No other extract than the eoi is implemented yet. Ignoring input and returning id of eoi.")
+            logger.warning("No other extract than the eoi is implemented yet. Ignoring input and returning id of eoi.")
         
         return "eoi"
 
@@ -230,59 +230,33 @@ class ArticleProcessor():
                 text += text_and_eq["text"]
         return text
 
-    def find_slts_in_extract(self, slts_list: list[str], extract: ExtractDict | None = None ):
-        def _turn_style_diff_into_string(style_diff_list):
-            return " & ".join([f"Change {diff['character']} from {'-'.join(diff['query_style'])} to {'-'.join(diff['doc_style'])}" for diff in style_diff_list])
+    def find_slt_in_extract(self, slt_str: str, extract: ExtractDict | None = None):
 
-        if extract is None:
-            if self.eoi is None:
-                logger.warning("No extract of interest has been created. Returning empty string.")
-                return ""
-            extract = self.eoi
-
-        matched_targets_for_all_slts = []
-        suggestions_all_reprs = {}
-        for slt_str in slts_list:
-            logger.info(f"Searching for SLT {slt_str} in extract.")
-            matched_targets = {
-                "display_math": [],
-                "inline_math": []
-            }
-            suggestions = []
-            for id in self.eoi["display_math_ids"]:
-                print(search_slt_in_doc_slt(slt_str, self.display_math_dict[id]["slt_str"]))
-
-
-
-            
-        #             if latex_search_result["exact_style_match"]:
-        #                 matched_targets["display_math"].append(id)
-        #             else:
-        #                 for style_diff in latex_search_result["style_differences"]:
-        #                     suggestions[repr_data["uri"]].add(_turn_style_diff_into_string(style_diff))
-        #         for id in self.eoi["inline_math_ids"]:
-        #             mathml_str = self.inline_math_dict[id]["mathml_str"]
-        #             latex_search_result = search_latex_in_mathml(pattern, mathml_str)
-        #             if latex_search_result["exact_style_match"]:
-        #                 matched_targets["inline_math"].append(id)
-        #             else:
-        #                 for style_diff in latex_search_result["style_differences"]:
-        #                     suggestions[repr_data["uri"]].add(_turn_style_diff_into_string(style_diff))
-        #         if not matched_targets["display_math"] and not matched_targets["inline_math"]:
-        #             suggestions_all_reprs = {**suggestions_all_reprs, **suggestions}
-        #     elif pattern_type == "mathml":
-        #         logger.warning("MathML matching not implemented yet. Returning no match.")
-        #     else:
-        #         logger.warning(f"Unrecognized pattern type {pattern_type!r}. Returning no match.")
-        #     matched_targets_all_reprs.append(matched_targets)
-        # return matched_targets_all_reprs, suggestions_all_reprs
+        mathvariant_flags_dict = {
+            'b': 'bold',
+            'd': 'double-struck',
+            'f': 'fraktur'
+        }
         
-
-
-    def find_patterns_in_extract(self, reprs_list: list[dict], extract: ExtractDict | None = None ):
-
         def _turn_style_diff_into_string(style_diff_list):
-            return " & ".join([f"Change {diff['character']} from {'-'.join(diff['query_style'])} to {'-'.join(diff['doc_style'])}" for diff in style_diff_list])
+            symbol_style_diff_str = []
+            for diff in style_diff_list:
+                if diff[1] != diff[2]:
+                    symbol = diff[0]
+                    if symbol[1]=='!':
+                        symbol = symbol[2:]
+                    style_orig = []
+                    for c in diff[1]:
+                        style_orig.append(mathvariant_flags_dict[c])
+                    if not style_orig:
+                        style_orig = ['normal']
+                    style_found = []
+                    for c in diff[2]:
+                        style_found.append(mathvariant_flags_dict[c])
+                    if not style_found:
+                        style_found = ['normal']
+                    symbol_style_diff_str.append(f"Change {symbol} from {'-'.join(style_orig)} to {'-'.join(style_found)}")
+            return " & ".join(symbol_style_diff_str)
 
         if extract is None:
             if self.eoi is None:
@@ -290,59 +264,42 @@ class ArticleProcessor():
                 return ""
             extract = self.eoi
 
-        text_only = self.get_extract_text_without_math()
+        logger.info(f"Searching for SLT {slt_str} in extract.")
+        exact_matched_targets = {
+            "display_math": [],
+            "inline_math": []
+        }
+        format_suggestions = set()
+        for id in self.eoi["display_math_ids"]:
+            exact_matches_list, format_suggestions = search_slt_in_doc_slt(slt_str, self.display_math_dict[id]["slt_str"],flexible_format=True)
+            if exact_matches_list:
+                exact_matched_targets["display_math"].append(id)
+            elif format_suggestions:
+                for style_diff in format_suggestions:
+                    format_suggestions.add(_turn_style_diff_into_string(style_diff))
 
-        matched_targets_all_reprs = []
-        suggestions_all_reprs = {}
-        for repr_data in reprs_list:
-            logger.info(f"Searching for pattern {repr_data['str']} of type {repr_data['type']} in extract.")
-            pattern = repr_data["str"]
-            pattern_type = repr_data["type"]
-            matched_targets = {
-                "uri": repr_data["uri"],
-                "extract": [],
-                "chunk": [],
-                "display_math": [],
-                "inline_math": []
-            }
-            suggestions = {
-                repr_data["uri"]: set()
-            }
-            if pattern_type == "text":
-                try:
-                    compiled_pattern = re.compile(pattern)
-                except re.error as e:
-                    logger.warning(f"Invalid regex pattern {pattern!r}: {e}. Returning no match.")
-                    matched_targets_all_reprs.append(matched_targets)
-                    continue
-                match = compiled_pattern.search(text_only)
-                if match:
-                    matched_targets["extract"].append(self.get_extract_id())
-            elif pattern_type == "latex":
-                for id in self.eoi["display_math_ids"]:
-                    mathml_str = self.display_math_dict[id]["mathml_str"]
-                    latex_search_result = search_latex_in_mathml(pattern, mathml_str)
-                    if latex_search_result["exact_style_match"]:
-                        matched_targets["display_math"].append(id)
-                    else:
-                        for style_diff in latex_search_result["style_differences"]:
-                            suggestions[repr_data["uri"]].add(_turn_style_diff_into_string(style_diff))
-                for id in self.eoi["inline_math_ids"]:
-                    mathml_str = self.inline_math_dict[id]["mathml_str"]
-                    latex_search_result = search_latex_in_mathml(pattern, mathml_str)
-                    if latex_search_result["exact_style_match"]:
-                        matched_targets["inline_math"].append(id)
-                    else:
-                        for style_diff in latex_search_result["style_differences"]:
-                            suggestions[repr_data["uri"]].add(_turn_style_diff_into_string(style_diff))
-                if not matched_targets["display_math"] and not matched_targets["inline_math"]:
-                    suggestions_all_reprs = {**suggestions_all_reprs, **suggestions}
-            elif pattern_type == "mathml":
-                logger.warning("MathML matching not implemented yet. Returning no match.")
-            else:
-                logger.warning(f"Unrecognized pattern type {pattern_type!r}. Returning no match.")
-            matched_targets_all_reprs.append(matched_targets)
-        return matched_targets_all_reprs, suggestions_all_reprs
+        for id in self.eoi["inline_math_ids"]:
+            exact_matches_list, format_suggestions = search_slt_in_doc_slt(slt_str, self.inline_math_dict[id]["slt_str"],flexible_format=True)
+            if exact_matches_list:
+                exact_matched_targets["inline_math"].append(id)
+            elif format_suggestions:
+                for style_diff in format_suggestions:
+                    format_suggestions.add(_turn_style_diff_into_string(style_diff))
+
+        return exact_matched_targets, format_suggestions
+
+    def find_str_in_extract(self, query_str: str, extract: ExtractDict | None = None):
+        if extract is None:
+            if self.eoi is None:
+                logger.warning("No extract of interest has been created. Returning empty string.")
+                return ""
+            extract = self.eoi
+
+        logger.info(f"Searching for string {query_str} in extract.")
+
+        extract_text_only = self.get_extract_text_without_math(extract)
+        match_index = extract_text_only.find(query_str)
+        return match_index!=-1, set()
 
     def write_chunks_to_file(self, output_path: Path):
         """Write the chunks to a text file for inspection."""

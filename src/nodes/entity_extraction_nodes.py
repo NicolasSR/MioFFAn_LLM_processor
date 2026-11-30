@@ -266,41 +266,39 @@ def ensure_findable_representations_on_extract_node(state: GraphState, runtime: 
     
     repr_suggestions_dict = {}
     for entity_uri, unfound_repr_uris_for_entity_dict in total_unfound_reprs_dict.items():
-        entity_repr_matches_list = []
 
         mathematical_reprs_list = unfound_repr_uris_for_entity_dict["Mathematical_representation"]
-        repr_slts_list = [str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_slt")[0]) for repr_uri in mathematical_reprs_list]
-        entity_math_repr_matches_list, entity_repr_suggestions = article_processor.find_slts_in_extract(repr_slts_list)
-        entity_repr_matches_list.extend(entity_math_repr_matches_list)
-        repr_suggestions_dict = {**repr_suggestions_dict, **entity_repr_suggestions}
+        for repr_uri in mathematical_reprs_list:
+            repr_slt = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_slt")[0])
+            exact_match_locations, format_suggestions = article_processor.find_slt_in_extract(repr_slt)
+            for id in exact_match_locations["display_math"]:
+                doc_part_uri = kb_api.get_object_uri_by_index_id(kb, id, "Display_math")
+                kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
+                logging.info(f"Added found_in property for Mathematical_representation with SLT {repr_slt} towards Display_math with index_id {id}")
+            for id in exact_match_locations["inline_math"]:
+                doc_part_uri = kb_api.get_object_uri_by_index_id(kb, id, "Inline_math")
+                kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
+                logging.info(f"Added found_in property for Mathematical_representation with SLT {repr_slt} towards Inline_math with index_id {id}")
+            if format_suggestions:
+                repr_suggestions_dict[repr_uri] = format_suggestions
 
         text_reprs_list = unfound_repr_uris_for_entity_dict["Text_representation"]
-        repr_strs_list = [kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0] for repr_uri in text_reprs_list]
-        entity_text_repr_matches_list, entity_repr_suggestions = article_processor.find_plain_text_in_extract(repr_strs_list)
-        entity_repr_matches_list.extend(entity_text_repr_matches_list)
-        repr_suggestions_dict = {**repr_suggestions_dict, **entity_repr_suggestions}
+        for repr_uri in text_reprs_list:
+            repr_str = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0])
+            exact_match, format_suggestions = article_processor.find_str_in_extract(repr_str)
+            if exact_match:
+                kb_api.add_object_property_to_kb(repr_uri, "found_in", extract_uri, kb)
+                logging.info(f"Added found_in property for Text_representation with string {repr_str} towards Extract index_id {article_processor.get_extract_id()}")
+            if format_suggestions:
+                repr_suggestions_dict[repr_uri] = format_suggestions
 
-        written_reprs_list = unfound_repr_uris_for_entity_dict["Mathematical_representation"]
+        written_reprs_list = unfound_repr_uris_for_entity_dict["Written_representation"]
         for written_repr_uri in written_reprs_list:
             written_repr_str = kb_api.get_data_property_of_object(kb, written_repr_uri, "representation_str")[0]
             written_repr_type = kb_api.get_data_property_of_object(kb, written_repr_uri, "representation_type")[0]
-            entity_repr_suggestions = {written_repr_uri: ["Invalid representation type. Try 'text', 'latex' or 'mathml'."]}
-            repr_suggestions_dict = {**repr_suggestions_dict, **entity_repr_suggestions}
-            logger.warining(f"Pure Written_representation found: '{written_repr_str}' ({written_repr_type}). Should be categorized in a representation subclass.")
+            repr_suggestions_dict[repr_uri] = set(["Invalid representation type. Try 'text', 'latex' or 'mathml'."])
+            logger.warning(f"Pure Written_representation found: '{written_repr_str}' ({written_repr_type}). Should be categorized in a representation subclass.")
         
-        for repr_matches_dict in entity_repr_matches_list:
-            repr_uri = repr_matches_dict["uri"]
-            doc_part_uris = []
-            for id in repr_matches_dict["extract"]:
-                doc_part_uris.append(kb_api.get_object_uri_by_index_id(kb, id, "Extract"))
-            for id in repr_matches_dict["chunk"]:
-                doc_part_uris.append(kb_api.get_object_uri_by_index_id(kb, id, "Chunk"))
-            for id in repr_matches_dict["display_math"]:
-                doc_part_uris.append(kb_api.get_object_uri_by_index_id(kb, id, "Display_math"))
-            for id in repr_matches_dict["inline_math"]:
-                doc_part_uris.append(kb_api.get_object_uri_by_index_id(kb, id, "Inline_math"))
-            for doc_part_uri in doc_part_uris:
-                kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
 
     # Check again for unfound representations. We will try to replace them for representations matching the text
     total_unfound_reprs_dict = kb_api.get_unfound_entity_representations(kb, subdocument_part_uri=extract_uri)
@@ -317,7 +315,7 @@ def ensure_findable_representations_on_extract_node(state: GraphState, runtime: 
     You are also given information about a mathematical entity extracted from this text.
     The information includes written representations (and whether they are 'text', 'latex' or 'mathml') that represent it and were already confirmed, and also includes different mathematical properties related to it.
     Finally, you are given, one by one, other representations that were proposed but not found. They may come with some suggestion on how to change them.
-    For each one determine if the representation is relevant and, if so, propose a fixed string for it that is found in the text.
+    For each one, try to propose an alternative string that is found in a literal way within the paragraphs. If you can't find an appropriate alternative, set the 'appears_literally_in_text' variable as False.
     """
         base_user_query=f"""
     Paragraphs: {article_processor.get_extract_text()}
@@ -330,13 +328,12 @@ def ensure_findable_representations_on_extract_node(state: GraphState, runtime: 
                 repr_str = kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]
                 repr_type = kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]
                 unfound_reprs_str += f"        {i}. {repr_str} ({repr_type})."
-                if repr_uri in repr_suggestions_dict :
-                    suggestions = repr_suggestions_dict[repr_uri]
-                    if suggestions:
-                        unfound_reprs_str += " Suggestions: " + ". ".join(suggestions)
-                        unfound_reprs_str += "\n"
+                suggestions = repr_suggestions_dict.get(repr_uri,[])
+                if suggestions:
+                    unfound_reprs_str += " Suggestions: " + ". ".join(suggestions)
+                unfound_reprs_str += "\n"
 
-            found_repr_uris_for_entity_dict = total_found_reprs_dict.get(entity_uri,[])
+            found_repr_uris_for_entity_dict = total_found_reprs_dict.get(entity_uri,{})
             found_repr_uris_for_entity_list = [item for sublist in found_repr_uris_for_entity_dict.values() for item in sublist]
             found_reprs_str = ', '.join([kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]+' ('+kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]+')' for repr_uri in found_repr_uris_for_entity_list])
 
@@ -362,7 +359,8 @@ def ensure_findable_representations_on_extract_node(state: GraphState, runtime: 
             class Representation_resolution(BaseModel):
                 """Resolution of the written representation study, either proposing a replacement for the representation or marking it as irrelevant."""
                 id: int = Field(description="Integer ID for the representation being resolved (as defined in the prompt).")
-                written_representation: Written_representation | None = Field("If the representation is relevant, correction for the originally proposed one. Otherwise, None.")
+                appears_literally_in_text: bool = Field('Whether the written representation appears literally in the paragraphs (with corrections)')
+                corrected_written_representation: Written_representation = Field("Correction for the originally proposed one.")
 
             class Representation_resolutions_list(BaseModel):
                 """List of resolutions of the written representations study, either proposing replacement for the representations or marking them as irrelevant."""
@@ -370,18 +368,34 @@ def ensure_findable_representations_on_extract_node(state: GraphState, runtime: 
 
             response = llm_api.invoke_client("non_thinking", messages, response_format=Representation_resolutions_list)
 
+            print(user_query)
+            print(response)
+
             for repr_resolution in response.representation_resolutions_list:
-                orig_repr = unfound_repr_uris_for_entity_list[repr_resolution.id]
-                kb_api.remove_object_from_kb(orig_repr["uri"], kb)
-                if repr_resolution.written_representation is not None:
-                    new_repr = repr_resolution.written_representation
-                    kb_api.add_representation_of_mathematical_entity(kb, new_repr, entity_uri)
+                orig_repr_uri = unfound_repr_uris_for_entity_list[repr_resolution.id]
+                if repr_resolution.appears_literally_in_text:
+                    # If LLM marks the representation as appearing, add the corrected representation only if it is different from the original.
+                    orig_repr_str = kb_api.get_data_property_of_object(kb, orig_repr_uri, "representation_str")[0]
+                    orig_repr_type = kb_api.get_data_property_of_object(kb, orig_repr_uri, "representation_type")[0]
+                    new_repr = repr_resolution.corrected_written_representation
+                    if new_repr.representation_str != orig_repr_str or new_repr.representation_type != orig_repr_type:
+                        kb_api.add_representation_of_mathematical_entity(kb, new_repr, entity_uri)
+                kb_api.remove_object_from_kb(orig_repr_uri, kb)
 
     
     serialized_kb = kb.serialize(format="ttl")
     state["knowledge_base"] = serialized_kb
     return state
 
+def remove_entities_without_representation_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+    """Remove any Mathematical_entity that is not related to a Written_representation via a written_as object property."""
+    kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+    empty_entities = kb_api.get_entities_without_written_representation(kb)
+    for entity_uri in empty_entities:
+        kb_api.remove_object_from_kb(entity_uri, kb)
+    logger.info(f"Removed {len(empty_entities)} entities that did not have written representation in the Extract.")
+    return state
+    
 
 def disambiguate_entities_against_expressions_from_extract_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
     """Determine whether representations containing other representations should represent expressions or entities, or the entity should be removed"""
@@ -393,6 +407,12 @@ def disambiguate_entities_against_expressions_from_extract_node(state: GraphStat
 
     kb = kb_api.parse_kb_from_string(state["knowledge_base"])
 
+    for math_repr_uri in kb_api.get_objects_of_owl_class("Mathematical_representation", kb):
+        kb_api.get_data_property_of_object(kb, math_repr_uri, "representation_slt")[0]
+
+
+
+    # search_slt_in_doc_slt
 
 
 

@@ -312,6 +312,31 @@ def get_mathematical_representations_without_slt(kb: rdflib.Graph):
         }
     return out
 
+def get_entities_without_written_representation(kb: rdflib.Graph):
+
+    query = f"""
+    SELECT ?entity
+    WHERE {{
+        ?entity a <{OWL_CLASS["Mathematical_entity"]}> .
+        FILTER NOT EXISTS {{
+            ?entity <{OWL_OBJECT_PROP["written_as"]}> ?repr .
+        }}
+    }}
+    """
+
+    results = kb.query(query)
+    return [row.entity for row in results]
+
+def get_objects_of_owl_class(owl_class: str, kb: rdflib.Graph):
+    query = f"""
+        SELECT ?entity
+        WHERE {{
+            ?entity a <{OWL_CLASS[owl_class]}> .
+        }}
+        """
+    results = kb.query(query)
+    return [row.entity for row in results]
+
 def add_representation_of_mathematical_entity(kb: rdflib.Graph, representation: Written_representation, entity_uri: str | rdflib.URIRef):
     if representation.representation_type == "LaTeX":
         representation.representation_type = "latex"
@@ -370,7 +395,6 @@ def remove_orphan_representations_and_properties(kb: rdflib.Graph):
 
     for orphan_uri in orphan_uris_list:
         remove_object_from_kb(orphan_uri, kb)
-
 
 
 

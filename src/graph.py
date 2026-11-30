@@ -13,6 +13,7 @@ from src.nodes.entity_extraction_nodes import (
     deduplicate_entities_from_extract_node,
     get_missing_slts_node,
     ensure_findable_representations_on_extract_node,
+    remove_entities_without_representation_node,
     disambiguate_entities_against_expressions_from_extract_node
 )
 from src.nodes.conditional_edges import (
@@ -31,6 +32,7 @@ def _build_graph() -> StateGraph:
     graph.add_node("deduplicate_entities_from_extract_node", deduplicate_entities_from_extract_node)
     graph.add_node("get_missing_slts_node", get_missing_slts_node)
     graph.add_node("ensure_findable_representations_on_extract_node", ensure_findable_representations_on_extract_node)
+    graph.add_node("remove_entities_without_representation_node", remove_entities_without_representation_node)
     graph.add_node("disambiguate_entities_against_expressions_from_extract_node", disambiguate_entities_against_expressions_from_extract_node)
     # graph.add_node("paper_wide_exploration_of_entities", paper_wide_exploration_of_entities_node)
     
@@ -50,9 +52,10 @@ def _build_graph() -> StateGraph:
             should_rerun_ensure_findable_representations_on_extract_node,
             {
                 "rerun": "get_missing_slts_node",
-                "continue": "disambiguate_entities_against_expressions_from_extract_node"
+                "continue": "remove_entities_without_representation_node"
             }
         )
+    graph.add_edge("remove_entities_without_representation_node", "disambiguate_entities_against_expressions_from_extract_node")
     graph.add_edge("disambiguate_entities_against_expressions_from_extract_node", END)
     # graph.add_edge("parse_html", "chunk_by_section")
     # graph.add_edge("chunk_by_section", "symbol_extraction")
