@@ -214,6 +214,17 @@ class ArticleProcessor():
 
         return extract["text"]
 
+    def get_chunk_text_without_math(self, chunk_id: str):
+        chunk_info = self.chunks[chunk_id]
+
+        text = ""
+        for text_and_eq in self.text_and_eq_per_dfs_elem[chunk_info["init_html_dfs_idx"]:chunk_info["end_html_dfs_idx"]+1]:
+            display_math_ids = text_and_eq["display_math_id"]
+            inline_math_ids = text_and_eq["inline_math_id"]
+            if display_math_ids is None and inline_math_ids is None:
+                text += text_and_eq["text"]
+        return text
+
     def get_extract_text_without_math(self, extract: ExtractDict | None = None):
         if extract is None:
             if self.eoi is None:
@@ -300,6 +311,14 @@ class ArticleProcessor():
         extract_text_only = self.get_extract_text_without_math(extract)
         match_index = extract_text_only.find(query_str)
         return match_index!=-1, set()
+
+    def find_str_in_chunk(self, query_str: str, chunk_id: str):
+
+        logger.info(f"Searching for string {query_str} in chunk {chunk_id}.")
+
+        chunk_text_only = self.get_chunk_text_without_math(chunk_id)
+        match_index = chunk_text_only.find(query_str)
+        return match_index!=-1
 
     def write_chunks_to_file(self, output_path: Path):
         """Write the chunks to a text file for inspection."""

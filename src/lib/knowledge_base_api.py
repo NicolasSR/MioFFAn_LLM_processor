@@ -100,18 +100,16 @@ def add_extract_to_kb(extract: tuple[str, list[str], dict], kb: rdflib.Graph):
         kb.add((OBJECT[object_uuid], OWL_OBJECT_PROP["sub_document_part_of"], chunk_uri))
     _add_math_lists_from_dict_to_uri(extract_content, object_uuid, kb)
 
-def add_new_pydantic_object_to_kb(pydantic_object: BaseModel, kb: rdflib.Graph, data_properties: list[str] = [], uri_hash_key = None) -> rdflib.URIRef:
+def add_new_pydantic_object_to_kb(pydantic_object: BaseModel, kb: rdflib.Graph, data_properties: list[str] = [], object_uri = None) -> rdflib.URIRef:
     """Adds a new object to the knowledge base. The object is given as a Pydantic Model the class
     of which should correspond to the object's class name within the ontology.
     It is given a unique uid and assigned its OWL class.
     Optionally, a list of data properties may be specified to be added within the knowledge base.
     If a uri_hash_key is specified, the URI will be determined by a hash on that string, instead of a generic uuid.
     """
-    if uri_hash_key is None:
+    if object_uri is None:
         object_uri_end = str(uuid.uuid4())
-    else:
-        object_uri_end = hashlib.sha256(uri_hash_key.encode("utf-8")).hexdigest()[:20]
-    object_uri = OBJECT[object_uri_end]
+        object_uri = OBJECT[object_uri_end]
     object_class = str(type(pydantic_object).__name__)
     kb.add((object_uri, RDF_TYPE, OWL_CLASS[object_class]))
     for data_prop in data_properties:
@@ -138,6 +136,16 @@ def add_data_property_to_kb(subject_uri: str | rdflib.URIRef, data_prop: str, pr
     if remove_old:
         kb.remove((subject_uri, OWL_DATA_PROP[data_prop], None))
     kb.add((subject_uri, OWL_DATA_PROP[data_prop], rdflib.Literal(prop_val)))
+
+def get_object_property_of_object(kb: rdflib.Graph, subject_uri: rdflib.URIRef, object_property:str):
+    query = f"""
+    SELECT ?requested_data
+    WHERE {{
+        <{subject_uri}> <{OWL_OBJECT_PROP[object_property]}> ?requested_data
+    }}
+    """
+    results = kb.query(query)
+    return [row.requested_data for row in results]
 
 def get_data_property_of_object(kb: rdflib.Graph, subject_uri: rdflib.URIRef, data_property:str):
     query = f"""
@@ -172,9 +180,6 @@ def get_object_uri_by_index_id(kb: rdflib.Graph, index_id: str, class_name: str 
 
 def _inner_get_found_or_unfound_entity_representations(kb: rdflib.Graph, subdocument_part_uri: rdflib.URIRef | None, get_unfound: bool):
     kb_deduced = get_deduced_knowledge_copy(kb)
-
-    with open("test_deduced_kb.ttl", "w") as f:
-        f.write(serialize_kb(kb_deduced))
 
     if subdocument_part_uri is None:
         filter_str = "?doc_part"
@@ -250,15 +255,38 @@ def get_entities_with_same_representation(kb:  rdflib.Graph):
 
 def get_representations_of_object(kb: rdflib.Graph, object_uri: rdflib.URIRef):
     query = f"""
-    SELECT ?repr
+    SELECT ?repr ?repr_class
     WHERE {{
         <{object_uri}> <{OWL_OBJECT_PROP["written_as"]}> ?repr .
         ?repr rdf:type/rdfs:subClassOf* <{OWL_CLASS["Written_representation"]}> .
+        ?repr a ?repr_class_uri .
+        FILTER(STRSTARTS(STR(?repr_class_uri), "{str(OWL_CLASS)}")) .
+        BIND(STRAFTER(STR(?repr_class_uri), "{str(OWL_CLASS)}") AS ?repr_class)
     }}
     """
 
     results = kb.query(query)
-    return [row.repr for row in results]
+    out = {
+        "Written_representation": [],
+        "Text_representation": [],
+        "Mathematical_representation": []
+    }
+    for row in results:
+        out[str(row.repr_class)].append(row.repr)
+    return out
+
+def get_owl_class_of_object(kb: rdflib.Graph, object_uri: rdflib.URIRef):
+    query = f"""
+    SELECT ?object_class
+    WHERE {{
+        <{object_uri}> a ?object_class_uri .
+        FILTER(STRSTARTS(STR(?object_class_uri), "{str(OWL_CLASS)}")) .
+        BIND(STRAFTER(STR(?object_class_uri), "{str(OWL_CLASS)}") AS ?object_class)
+    }}
+    """
+    results = kb.query(query)
+    out = [str(row.repr_class) for row in results]
+    return out[0]
 
 def get_properties_of_object(kb: rdflib.Graph, object_uri: rdflib.URIRef):
 
@@ -312,43 +340,50 @@ def get_mathematical_representations_without_slt(kb: rdflib.Graph):
         }
     return out
 
-def get_entities_without_written_representation(kb: rdflib.Graph):
-
-    query = f"""
-    SELECT ?entity
-    WHERE {{
-        ?entity a <{OWL_CLASS["Mathematical_entity"]}> .
-        FILTER NOT EXISTS {{
-            ?entity <{OWL_OBJECT_PROP["written_as"]}> ?repr .
-        }}
-    }}
-    """
-
-    results = kb.query(query)
-    return [row.entity for row in results]
-
 def get_objects_of_owl_class(owl_class: str, kb: rdflib.Graph):
     query = f"""
-        SELECT ?entity
+        SELECT ?object
         WHERE {{
-            ?entity a <{OWL_CLASS[owl_class]}> .
+            ?object a <{OWL_CLASS[owl_class]}> .
         }}
         """
     results = kb.query(query)
+    return [row.object for row in results]
+
+def get_objects_for_representation(repr_uri: rdflib.URIRef, kb: rdflib.Graph):
+    query = f"""
+        SELECT ?entity
+        WHERE {{
+            ?entity <{OWL_OBJECT_PROP["written_as"]}> <{repr_uri}> .
+        }}
+    """
+    results = kb.query(query)
     return [row.entity for row in results]
 
-def add_representation_of_mathematical_entity(kb: rdflib.Graph, representation: Written_representation, entity_uri: str | rdflib.URIRef):
+def is_object_in_kb(object_uri: str | rdflib.URIRef, kb: rdflib.Graph):
+    object_uri = rdflib.URIRef(object_uri)
+    out = any( any(kb.triples(pattern)) for pattern in ((object_uri, None, None), (None, None, object_uri)))
+    return out
+
+def get_representation_uri_from_pydantic_model(representation: Written_representation):
     if representation.representation_type == "LaTeX":
         representation.representation_type = "latex"
     elif representation.representation_type in ["mathML", "MathML"]:
         representation.representation_type = "mathml"
-    elif representation.representation_type in ["plain_text","plain text"]:
+    elif representation.representation_type in ["plain_text","plain text","Text"]:
         representation.representation_type = "text"
+    uri_hash_key = representation.representation_str+representation.representation_type
+    repr_uri_end = hashlib.sha256(uri_hash_key.encode("utf-8")).hexdigest()[:20]
+    repr_uri = OBJECT[repr_uri_end]
+    return repr_uri
+
+def add_representation_of_mathematical_entity(kb: rdflib.Graph, representation: Written_representation, entity_uri: str | rdflib.URIRef):
+    repr_uri = get_representation_uri_from_pydantic_model()
     if representation.representation_type in ["latex" or "mathml"]:
         representation = Mathematical_representation(**representation.model_dump())
     elif representation.representation_type == "text":
         representation = Text_representation(**representation.model_dump())
-    representation_uri = add_new_pydantic_object_to_kb(representation, kb, ["representation_str", "representation_type"], representation.representation_str+representation.representation_type)
+    representation_uri = add_new_pydantic_object_to_kb(representation, kb, ["representation_str", "representation_type"], repr_uri)
     add_object_property_to_kb(entity_uri, "written_as", representation_uri, kb)
     
 def add_entities_from_mathematical_entities_list(kb: rdflib.Graph, mathematical_entities_list: Mathematical_entites_list, doc_part_uri: str | rdflib.URIRef):
@@ -441,8 +476,8 @@ def get_property_enunciates_of_math_entity(kb: rdflib.Graph, entity_uri: rdflib.
     }}
     """
         
-    results = kb.query(query)
-    if results:
+    results = [row.is_oper for row in kb.query(query)]
+    if results and results[0]:
         enunciates_list.append("Is standard operator")
 
     return enunciates_list

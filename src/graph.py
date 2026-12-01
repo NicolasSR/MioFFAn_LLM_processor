@@ -14,6 +14,8 @@ from src.nodes.entity_extraction_nodes import (
     get_missing_slts_node,
     ensure_findable_representations_on_extract_node,
     remove_entities_without_representation_node,
+    search_written_representations_in_whole_article_node,
+    get_informal_properties_from_whole_paper_node,
     disambiguate_entities_against_expressions_from_extract_node
 )
 from src.nodes.conditional_edges import (
@@ -33,6 +35,8 @@ def _build_graph() -> StateGraph:
     graph.add_node("get_missing_slts_node", get_missing_slts_node)
     graph.add_node("ensure_findable_representations_on_extract_node", ensure_findable_representations_on_extract_node)
     graph.add_node("remove_entities_without_representation_node", remove_entities_without_representation_node)
+    graph.add_node("search_written_representations_in_whole_article_node", search_written_representations_in_whole_article_node),
+    graph.add_node("get_informal_properties_from_whole_paper_node", get_informal_properties_from_whole_paper_node),
     graph.add_node("disambiguate_entities_against_expressions_from_extract_node", disambiguate_entities_against_expressions_from_extract_node)
     # graph.add_node("paper_wide_exploration_of_entities", paper_wide_exploration_of_entities_node)
     
@@ -55,8 +59,9 @@ def _build_graph() -> StateGraph:
                 "continue": "remove_entities_without_representation_node"
             }
         )
-    graph.add_edge("remove_entities_without_representation_node", "disambiguate_entities_against_expressions_from_extract_node")
-    graph.add_edge("disambiguate_entities_against_expressions_from_extract_node", END)
+    graph.add_edge("remove_entities_without_representation_node", "search_written_representations_in_whole_article_node")
+    graph.add_edge("search_written_representations_in_whole_article_node", "get_informal_properties_from_whole_paper_node")
+    graph.add_edge("get_informal_properties_from_whole_paper_node", END)
     # graph.add_edge("parse_html", "chunk_by_section")
     # graph.add_edge("chunk_by_section", "symbol_extraction")
     # graph.add_edge("symbol_extraction", "entity_symbol_corrector")
