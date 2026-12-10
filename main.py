@@ -70,7 +70,9 @@ def process_paper(article_path: Path,
         ontology_filename = ontology_path.stem,
         llm_connection_profile = llm_connection_profile,
         knowledge_base = serialized_kb,
-        last_node_status = ""
+        last_node_status = "",
+        segment_eoi_node_calls = 0,
+        new_entities_uris = []
     )
 
     llm_api = LlmApi(llm_connection_profile)
@@ -128,5 +130,6 @@ if __name__ == "__main__":
         llm_connection_profile,
         run_name=args.run_name,
         chunk_strategy=default_chunk_strategy,
+        # restart_from='1f1f2533-4a25-664f-800c-65dbc3e109d7'
         restart_from=args.restart_from
     )

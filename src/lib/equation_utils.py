@@ -1,12 +1,22 @@
 import logging
 import unicodedata
+import re
+from collections import defaultdict
+from itertools import combinations
+from copy import deepcopy
 
 import pypandoc
 from lxml import etree
 
 from tangent_l.convert import get_slt_from_mathml
-from tangent_l.matching import match_pattern_in_slt
-from tangent_l.mathsymbol import MathSymbol
+from tangent_l.matching import (
+    match_pattern_in_slt,
+    get_path_to_match,
+    get_submathsymbol_by_path,
+    segment_doc_slt_with_query_slts_list
+)
+from tangent_l.mathsymbol import MathSymbol, short_pos_dict
+from tangent_l.mathml_macros import apply_single_macro_in_mathml, apply_all_macros_in_mathml
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +190,10 @@ def get_slt_str_from_mathml_str(mathml_string):
     mathml_string = normalize_mathml_formatting(mathml_string)
     return get_slt_from_mathml(mathml_string, ignore_formatting=False, unify_symbol_tags=True)
 
+def get_slt_from_mathml_str(mathml_string, output_pmml=False):
+    mathml_string = normalize_mathml_formatting(mathml_string)
+    return get_slt_from_mathml(mathml_string, as_string=False, ignore_formatting=False, unify_symbol_tags=True, output_pmml=output_pmml)
+
 def get_slt_str_from_latex(latex_string):
     mathml_string = latex_to_mathml(latex_string)
     return get_slt_str_from_mathml_str(mathml_string)
@@ -198,3 +212,80 @@ def search_slt_in_doc_slt(query_slt_str, doc_slt_str, flexible_format = False):
         return exact_matches_indices_list, format_suggestions_list
     else:
         return matches_indices_list
+
+# def get_mathml_ids_of_slt_in_mathml_str(query_slt_str, mathml_string):
+#     mathml_string = normalize_mathml_formatting(mathml_string)
+#     formula_slt = get_slt_from_mathml(mathml_string, as_string=False, ignore_formatting=False, unify_symbol_tags=True)
+#     formula_slt_str = formula_slt.tostring()
+#     matches_indices_list = search_slt_in_doc_slt(query_slt_str, formula_slt_str)
+#     mathml_ids_all_matches = []
+#     for match_indices in matches_indices_list:
+#         path, num_siblings = get_path_to_match(match_indices, formula_slt_str)
+#         match_mathsymbol = get_submathsymbol_by_path(path, formula_slt)
+#         mathml_ids = [match_mathsymbol.mathml[0].attrib.get('id', 'no_id')]
+#         if num_siblings > 0:
+#             for i in range(num_siblings):
+#                 match_mathsymbol = match_mathsymbol.next
+#                 mathml_ids.append(match_mathsymbol.mathml[0].attrib.get('id', 'no_id'))
+#         mathml_ids_all_matches.append(mathml_ids)
+#     return mathml_ids_all_matches
+
+def segment_doc_slt(query_slts_strs_list, doc_slt):
+    segment_doc_slt_with_query_slts_list(query_slts_strs_list,doc_slt)
+
+# def get_overlapping_cases_in_segmented_doc_slt(doc_slt)
+#     segment_doc_slt_with_query_slts_list
+
+def find_segmentation_overlaps_with_same_query_slt(segmented_doc_slt_str: str) -> list[list[str]]:
+    pattern = r"::(\d+\.\d+\.\d+(?::\d+\.\d+\.\d+)+)::"
+    unique_groups: set[tuple[str, ...]] = set()
+
+    for block in re.findall(pattern, segmented_doc_slt_str):
+        groups = defaultdict(set)
+        for triplet in block.split(":"):
+            first, second, _ = triplet.split(".")
+            groups[first].add(f"{first}.{second}")
+
+        for prefixes in groups.values():
+            if len(prefixes) >= 2:
+                # Sort numerically so '4.2' comes before '4.10'
+                ordered = tuple(
+                    sorted(prefixes, key=lambda x: tuple(map(int, x.split("."))))
+                )
+                # unique_groups.add(ordered)
+                unique_groups.update(combinations(ordered, 2))
+
+    return [list(group) for group in sorted(unique_groups)]
+
+def find_segmentation_overlaps_with_different_query_slts(segmented_doc_slt_str):
+    pattern = r"::(\d+\.\d+\.\d+(?::\d+\.\d+\.\d+)+)::"
+    unique_groups: set[tuple[str, ...]] = set()
+
+    for block in re.findall(pattern, segmented_doc_slt_str):
+        prefixes = {
+            ".".join(triplet.split(".")[:2])
+            for triplet in block.split(":")
+        }
+
+        if len(prefixes) >= 2:
+            ordered = tuple(
+                sorted(prefixes, key=lambda x: tuple(map(int, x.split("."))))
+            )
+            unique_groups.update(combinations(ordered, 2))
+
+    return [
+        list(group)
+        for group in sorted(
+            unique_groups,
+            key=lambda g: [tuple(map(int, x.split("."))) for x in g],
+        )
+    ]
+
+def apply_single_macro_in_mathml_str(macro_id, doc_slt, doc_mathml_str):
+    return apply_single_macro_in_mathml(macro_id, doc_slt, doc_mathml_str)
+
+def apply_all_macros_in_mathml_str(doc_slt, doc_mathml_str, macros_to_ignore = None):
+    mathml_str_with_macros, conflicted_macro_ids = apply_all_macros_in_mathml(doc_slt, doc_mathml_str, macros_to_ignore)
+    if conflicted_macro_ids:
+        logger.warning(f'Conflicted macro IDs: {str(conflicted_macro_ids)}. When trying to apply macros onto {doc_slt.tostring()}')
+    return mathml_str_with_macros

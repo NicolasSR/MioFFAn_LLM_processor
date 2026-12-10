@@ -11,6 +11,8 @@ class GraphState(TypedDict):
     llm_connection_profile: str
     knowledge_base: str
     last_node_status: dict
+    segment_eoi_node_calls: int
+    new_entities_uris: list[str]
 
 class GraphContext(TypedDict):
     "Contextual information/resources available to all nodes"

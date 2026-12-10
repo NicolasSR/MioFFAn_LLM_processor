@@ -34,6 +34,12 @@ class ArticleProcessor():
     It handles equation extraction, chunking, format conversion to
     LaTeX or plain text, among other utilities.
     """
+
+    mathvariant_flags_dict = {
+        'b': 'bold',
+        'd': 'double-struck',
+        'f': 'fraktur'
+    }
     
     def __init__(self, article_path: Path):
         with open(article_path, encoding="utf-8") as f:
@@ -243,11 +249,7 @@ class ArticleProcessor():
 
     def find_slt_in_extract(self, slt_str: str, extract: ExtractDict | None = None):
 
-        mathvariant_flags_dict = {
-            'b': 'bold',
-            'd': 'double-struck',
-            'f': 'fraktur'
-        }
+        
         
         def _turn_style_diff_into_string(style_diff_list):
             symbol_style_diff_str = []
@@ -258,12 +260,12 @@ class ArticleProcessor():
                         symbol = symbol[2:]
                     style_orig = []
                     for c in diff[1]:
-                        style_orig.append(mathvariant_flags_dict[c])
+                        style_orig.append(self.mathvariant_flags_dict[c])
                     if not style_orig:
                         style_orig = ['normal']
                     style_found = []
                     for c in diff[2]:
-                        style_found.append(mathvariant_flags_dict[c])
+                        style_found.append(self.mathvariant_flags_dict[c])
                     if not style_found:
                         style_found = ['normal']
                     symbol_style_diff_str.append(f"Change {symbol} from {'-'.join(style_orig)} to {'-'.join(style_found)}")

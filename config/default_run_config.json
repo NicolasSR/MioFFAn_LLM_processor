@@ -1,7 +1,7 @@
 {
     "default_article_filename": "test_article",
     "default_extract_filename": "test_extract",
-    "default_ontology_filename": "ontology",
+    "default_ontology_filename": "mioffan_llm_processor",
     "default_llm_connection": "qwen3.6_27b_office",
     "default_run_name": "default_run",
     "default_chunk_strategy": {"name": "section"},

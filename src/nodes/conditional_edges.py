@@ -27,3 +27,16 @@ def should_rerun_ensure_findable_representations_on_extract_node(state: GraphSta
         logger.warning("State field 'last_node_status' was neither empty nor containing the right information. Continuing to next node.")
 
     return "continue"
+
+def should_rerun_from_deduplicate_entities(state: GraphState) -> str:
+    last_node_status = state["last_node_status"]
+    segment_eoi_node_calls = state.get("segment_eoi_node_calls",2)
+    print(f"Last node status: {last_node_status}")
+    print(f"segment_eoi_node_calls: {segment_eoi_node_calls}")
+    if "last_node" in last_node_status and last_node_status["last_node"] == "segment_eoi_node":
+        if last_node_status["should_rerun"] and segment_eoi_node_calls <= 1:
+            return "rerun"
+    else:
+        logger.warning("State field 'last_node_status' was neither empty nor containing the right information. Continuing to next node.")
+
+    return "continue"

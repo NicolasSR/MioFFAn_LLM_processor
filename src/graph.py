@@ -16,11 +16,13 @@ from src.nodes.entity_extraction_nodes import (
     remove_entities_without_representation_node,
     search_written_representations_in_whole_article_node,
     get_informal_properties_from_whole_paper_node,
-    disambiguate_entities_against_expressions_from_extract_node
+    find_overlaps_in_proposed_entities_node,
+    segment_eoi_node
 )
 from src.nodes.conditional_edges import (
     should_rerun_deduplicate_entities_from_extract_node,
-    should_rerun_ensure_findable_representations_on_extract_node
+    should_rerun_ensure_findable_representations_on_extract_node,
+    should_rerun_from_deduplicate_entities
 )
 
 logger = logging.getLogger(__name__)
@@ -35,9 +37,10 @@ def _build_graph() -> StateGraph:
     graph.add_node("get_missing_slts_node", get_missing_slts_node)
     graph.add_node("ensure_findable_representations_on_extract_node", ensure_findable_representations_on_extract_node)
     graph.add_node("remove_entities_without_representation_node", remove_entities_without_representation_node)
-    graph.add_node("search_written_representations_in_whole_article_node", search_written_representations_in_whole_article_node),
-    graph.add_node("get_informal_properties_from_whole_paper_node", get_informal_properties_from_whole_paper_node),
-    graph.add_node("disambiguate_entities_against_expressions_from_extract_node", disambiguate_entities_against_expressions_from_extract_node)
+    graph.add_node("search_written_representations_in_whole_article_node", search_written_representations_in_whole_article_node)
+    graph.add_node("get_informal_properties_from_whole_paper_node", get_informal_properties_from_whole_paper_node)
+    graph.add_node("find_overlaps_in_proposed_entities_node",find_overlaps_in_proposed_entities_node)
+    graph.add_node("segment_eoi_node",segment_eoi_node)
     # graph.add_node("paper_wide_exploration_of_entities", paper_wide_exploration_of_entities_node)
     
     graph.add_edge(START, "ner_on_extract_node")
@@ -61,12 +64,19 @@ def _build_graph() -> StateGraph:
         )
     graph.add_edge("remove_entities_without_representation_node", "search_written_representations_in_whole_article_node")
     graph.add_edge("search_written_representations_in_whole_article_node", "get_informal_properties_from_whole_paper_node")
-    graph.add_edge("get_informal_properties_from_whole_paper_node", END)
-    # graph.add_edge("parse_html", "chunk_by_section")
-    # graph.add_edge("chunk_by_section", "symbol_extraction")
-    # graph.add_edge("symbol_extraction", "entity_symbol_corrector")
-    # graph.add_edge("entity_symbol_corrector", "paper_wide_exploration_of_entities")
-    # graph.add_edge("paper_wide_exploration_of_entities", END)
+    graph.add_edge("get_informal_properties_from_whole_paper_node", "find_overlaps_in_proposed_entities_node")
+    graph.add_edge("find_overlaps_in_proposed_entities_node", "segment_eoi_node")
+    graph.add_conditional_edges(
+        "segment_eoi_node",
+        should_rerun_from_deduplicate_entities,
+        {
+            "rerun": "deduplicate_entities_from_extract_node",
+            "continue": END
+        }
+    )
+    # graph.add_edge("segment_eoi_node", END)
+
+    
 
     return graph
 

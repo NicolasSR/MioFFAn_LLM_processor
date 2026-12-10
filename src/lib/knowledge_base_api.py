@@ -285,7 +285,7 @@ def get_owl_class_of_object(kb: rdflib.Graph, object_uri: rdflib.URIRef):
     }}
     """
     results = kb.query(query)
-    out = [str(row.repr_class) for row in results]
+    out = [str(row.object_class) for row in results]
     return out[0]
 
 def get_properties_of_object(kb: rdflib.Graph, object_uri: rdflib.URIRef):
@@ -378,7 +378,7 @@ def get_representation_uri_from_pydantic_model(representation: Written_represent
     return repr_uri
 
 def add_representation_of_mathematical_entity(kb: rdflib.Graph, representation: Written_representation, entity_uri: str | rdflib.URIRef):
-    repr_uri = get_representation_uri_from_pydantic_model()
+    repr_uri = get_representation_uri_from_pydantic_model(representation)
     if representation.representation_type in ["latex" or "mathml"]:
         representation = Mathematical_representation(**representation.model_dump())
     elif representation.representation_type == "text":
@@ -388,9 +388,11 @@ def add_representation_of_mathematical_entity(kb: rdflib.Graph, representation: 
     
 def add_entities_from_mathematical_entities_list(kb: rdflib.Graph, mathematical_entities_list: Mathematical_entites_list, doc_part_uri: str | rdflib.URIRef):
     doc_part_uri = rdflib.URIRef(doc_part_uri)
+    all_entities_uris = []
     for entity in mathematical_entities_list:
         logger.info(f"Added new entity. Representations and properties below.")
         entity_uri = add_new_pydantic_object_to_kb(entity, kb, data_properties=["is_standard_operator"])
+        all_entities_uris.append(str(entity_uri))
         add_object_property_to_kb(entity_uri, "appears_in", doc_part_uri, kb)
         for representation in entity.representations_list:
             add_representation_of_mathematical_entity(kb, representation, entity_uri)
@@ -402,6 +404,7 @@ def add_entities_from_mathematical_entities_list(kb: rdflib.Graph, mathematical_
             if prop.is_confirmed:
                 add_object_property_to_kb(prop_uri, "confirmed_in", doc_part_uri, kb)
             logger.info(f"  Added property: '{prop.property_enunciate}'. Confirmed: {prop.is_confirmed}")
+    return all_entities_uris
 
 
 def remove_orphan_representations_and_properties(kb: rdflib.Graph):
