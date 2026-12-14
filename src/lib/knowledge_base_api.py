@@ -100,6 +100,14 @@ def add_extract_to_kb(extract: tuple[str, list[str], dict], kb: rdflib.Graph):
         kb.add((OBJECT[object_uuid], OWL_OBJECT_PROP["sub_document_part_of"], chunk_uri))
     _add_math_lists_from_dict_to_uri(extract_content, object_uuid, kb)
 
+def add_mathml_element_to_kb(kb: rdflib.Graph, mathml_id: str, parent_math_doc_part_uri: rdflib.URIRef):
+    object_uuid = str(uuid.uuid4())
+    object_uri = OBJECT[object_uuid]
+    kb.add((object_uri, RDF_TYPE, OWL_CLASS["Mathml_element"]))
+    kb.add((object_uri, OWL_DATA_PROP["index_id"], rdflib.Literal(mathml_id)))
+    kb.add((object_uri, OWL_OBJECT_PROP["sub_document_part_of"], parent_math_doc_part_uri))
+    return object_uri
+
 def add_new_pydantic_object_to_kb(pydantic_object: BaseModel, kb: rdflib.Graph, data_properties: list[str] = [], object_uri = None) -> rdflib.URIRef:
     """Adds a new object to the knowledge base. The object is given as a Pydantic Model the class
     of which should correspond to the object's class name within the ontology.
@@ -142,6 +150,16 @@ def get_object_property_of_object(kb: rdflib.Graph, subject_uri: rdflib.URIRef, 
     SELECT ?requested_data
     WHERE {{
         <{subject_uri}> <{OWL_OBJECT_PROP[object_property]}> ?requested_data
+    }}
+    """
+    results = kb.query(query)
+    return [row.requested_data for row in results]
+
+def get_subject_of_object_property(kb: rdflib.Graph, object_uri: rdflib.URIRef, object_property:str):
+    query = f"""
+    SELECT ?requested_data
+    WHERE {{
+        ?requested_data <{OWL_OBJECT_PROP[object_property]}> <{object_uri}> .
     }}
     """
     results = kb.query(query)
@@ -360,6 +378,39 @@ def get_objects_for_representation(repr_uri: rdflib.URIRef, kb: rdflib.Graph):
     results = kb.query(query)
     return [row.entity for row in results]
 
+def get_entities_with_code_variable_name(kb: rdflib.Graph, code_variable_name: str) -> rdflib.URIRef | None:
+    query = f"""
+    SELECT ?entity
+    WHERE {{
+        ?entity <{OWL_DATA_PROP["code_variable_name"]}> "{code_variable_name}" .
+        ?entity a <{OWL_CLASS["Mathematical_entity"]}> .
+    }}
+    """
+    results = [row.entity for row in kb.query(query)]
+    return results
+
+def get_mathematical_representations_by_slt(kb: rdflib.Graph, slt_str: str):
+    query = f"""
+        SELECT ?math_repr
+        WHERE {{
+            ?math_repr a <{OWL_CLASS["Mathematical_representation"]}> .
+            ?math_repr <{OWL_DATA_PROP["representation_slt"]}> "{slt_str}" .
+        }}
+    """
+    results = kb.query(query)
+    return [row.math_repr for row in results]
+
+def get_entities_appearing_in_subdocument(kb: rdflib.Graph, subdocument_part_uri: rdflib.URIRef):
+    query = f"""
+        SELECT ?entity
+        WHERE {{
+            ?entity a <{OWL_CLASS["Mathematical_entity"]}> .
+            ?entity <{OWL_DATA_PROP["appears_in"]}> <{subdocument_part_uri}> .
+        }}
+    """
+    results = kb.query(query)
+    return [row.entity for row in results]
+
 def is_object_in_kb(object_uri: str | rdflib.URIRef, kb: rdflib.Graph):
     object_uri = rdflib.URIRef(object_uri)
     out = any( any(kb.triples(pattern)) for pattern in ((object_uri, None, None), (None, None, object_uri)))
@@ -385,6 +436,7 @@ def add_representation_of_mathematical_entity(kb: rdflib.Graph, representation: 
         representation = Text_representation(**representation.model_dump())
     representation_uri = add_new_pydantic_object_to_kb(representation, kb, ["representation_str", "representation_type"], repr_uri)
     add_object_property_to_kb(entity_uri, "written_as", representation_uri, kb)
+    return repr_uri
     
 def add_entities_from_mathematical_entities_list(kb: rdflib.Graph, mathematical_entities_list: Mathematical_entites_list, doc_part_uri: str | rdflib.URIRef):
     doc_part_uri = rdflib.URIRef(doc_part_uri)
@@ -393,7 +445,6 @@ def add_entities_from_mathematical_entities_list(kb: rdflib.Graph, mathematical_
         logger.info(f"Added new entity. Representations and properties below.")
         entity_uri = add_new_pydantic_object_to_kb(entity, kb, data_properties=["is_standard_operator"])
         all_entities_uris.append(str(entity_uri))
-        add_object_property_to_kb(entity_uri, "appears_in", doc_part_uri, kb)
         for representation in entity.representations_list:
             add_representation_of_mathematical_entity(kb, representation, entity_uri)
             logger.info(f"  Added representation '{representation.representation_str}' ({representation.representation_type})")
@@ -434,6 +485,15 @@ def remove_orphan_representations_and_properties(kb: rdflib.Graph):
     for orphan_uri in orphan_uris_list:
         remove_object_from_kb(orphan_uri, kb)
 
+def get_all_mathml_elements_in_subdocument_part(kb: rdflib.Graph, doc_part_uri: str | rdflib.URIRef):
+    query = f"""
+    SELECT ?mathml_element
+    WHERE {{
+        ?mathml_element a <{OWL_CLASS["Mathml_element"]}> .
+        ?mathml_element <{OWL_OBJECT_PROP['sub_document_part_of']}> <{doc_part_uri}>
+    }}
+    """
+    return [row.mathml_element for row in kb.query(query)]
 
 
 

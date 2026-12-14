@@ -1,0 +1,218 @@
+# import logging
+# import re
+# from itertools import combinations, product
+
+# from langgraph.runtime import Runtime
+# # from langchain_core.runnables.config import RunnableConfig
+# from pydantic import BaseModel, Field
+
+# from src.graph_state import GraphState, GraphContext
+# import src.lib.knowledge_base_api as kb_api
+# from src.lib.generic_utils import get_hasse_diagram_for_lists_content
+# from src.lib.pydantic_models import (
+#     Mathematical_entites_list,
+#     Written_representation,
+#     Mathematical_property,
+#     Written_representation
+# )
+# from src.lib.equation_utils import (
+#     mathml_to_latex,
+#     get_slt_str_from_latex,
+#     get_slt_str_from_mathml_str,
+#     get_slt_from_mathml_str,
+#     search_slt_in_doc_slt,
+#     segment_doc_slt,
+#     find_segmentation_overlaps_with_same_query_slt,
+#     find_segmentation_overlaps_with_different_query_slts,
+#     apply_single_macro_in_mathml_str,
+#     apply_all_macros_in_mathml_str,
+#     get_macro_ids_to_mathml_ids_from_segmented_mathml,
+#     get_fragment_of_mathml_based_on_mathml_ids
+# )
+
+# logger = logging.getLogger(__name__)
+
+# def search_eoi_math_representations_within_article_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+#     """Seach literal occurrence of mathematical representations in the whole article (display/inline maths & plain text) this time only for those representations associated to Mathml_element objects within the EoI"""
+
+#     logger.info("ENTERED 'search_eoi_math_representations_within_article_node' node")
+    
+#     article_processor = runtime.context["article_processor"]
+
+#     kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+
+#     repr_to_search_set = set()
+
+#     for disp_math_id in article_processor.eoi["display_math_ids"]:
+    
+#         # Check representations for the mathml_element objects in the Display_math object.
+#         doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+#         mathml_elements_and_groups = kb_api.get_all_mathml_elements_in_subdocument_part(kb, doc_part_uri)
+#         for mathml_elem_uri in mathml_elements_and_groups:
+#             repr_to_search_set.add(kb_api.get_subject_of_object_property(kb, mathml_elem_uri, "represents_mathml")[0])
+
+#     for repr_uri in repr_to_search_set:
+#         repr_slt = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_slt")[0])
+#         for disp_math_id, disp_math_info in article_processor.display_math_dict.items():
+#             exact_matches = search_slt_in_doc_slt(repr_slt, disp_math_info["slt_str"], flexible_format=False)
+#             if exact_matches:
+#                 doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+#                 kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
+#                 logging.info(f"Added found_in property for Mathematical_representation with SLT {repr_slt} towards Display_math with index_id {disp_math_id}")         
+#         for inl_math_id, inl_math_info in article_processor.inline_math_dict.items():
+#             exact_matches = search_slt_in_doc_slt(repr_slt, inl_math_info["slt_str"], flexible_format=False)
+#             if exact_matches:
+#                 doc_part_uri = kb_api.get_object_uri_by_index_id(kb, inl_math_id, "Inline_math")
+#                 kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
+#                 logging.info(f"Added found_in property for Mathematical_representation with SLT {repr_slt} towards Inline_math with index_id {inl_math_id}")
+
+#     serialized_kb = kb.serialize(format="ttl")
+#     state["knowledge_base"] = serialized_kb
+#     state["last_node_status"] = {}
+#     return state
+
+# def get_informal_properties_for_new_entities_at_eoi(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+#     """Go chunk by chunk and entity by entity obtaining new mathematical properties. This, only for the new entities associated to the EoI"""
+
+#     logger.info("ENTERED 'get_informal_properties_for_new_entities_at_eoi' node")
+
+#     llm_api = runtime.context["llm_api"]
+#     article_processor = runtime.context["article_processor"]
+
+#     kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+
+#     system_query=f"""
+# You are a research assistant providing assistance to understanding scientific papers. Specifically, understanding mathematical formulations within them.
+# You are given some paragraphs from a scientific paper, with some mathematical formulation.
+# You are also given information about a mathematical entity that appears in the full paper and may (or may not) appear within those paragraphs.
+# The information consists of notation for it (textual and or LaTeX) and properties that have been observed in other sections.
+# You have two specific tasks. First, specify any new notation for the same exact mathematical entity. Then, determine whether exisiting properties are explicitly confirmed or revoked within these paragraphs (or nothing if no info is given) and state any new property that has been introduced in these paragraphs.
+# """
+
+#     entities_to_search_set = set()
+    
+#     for disp_math_id in article_processor.eoi["display_math_ids"]:
+    
+#         # Check representations for the mathml_element objects in the Display_math object.
+#         doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+#         mathml_elements_and_groups = kb_api.get_all_mathml_elements_in_subdocument_part(kb, doc_part_uri)
+#         for mathml_elem_uri in mathml_elements_and_groups:
+#             entities_to_search_set.add(kb_api.get_subject_of_object_property(kb, mathml_elem_uri, "represents_mathml")[0])
+
+#     for chunk_id, chunk_info in enumerate(article_processor.chunks):
+
+#         chunk_uri = kb_api.get_object_uri_by_index_id(kb, chunk_id, "Chunk")
+#         base_user_query=f"""
+# Paragraphs: {chunk_info["text"]}
+# """
+
+#         found_entities_and_repr_dict = kb_api.get_found_entity_representations(kb, chunk_uri)
+
+#         if state["new_entities_uris"]:
+#             found_entities_and_repr_dict = {k: v for k, v in found_entities_and_repr_dict.items() if str(k) in state["new_entities_uris"]}
+
+#         for found_entity_uri in found_entities_and_repr_dict.keys():
+#             entity_repr_list = [r for l in kb_api.get_representations_of_object(kb, found_entity_uri).values() for r in l]
+#             reprs_str = ', '.join([kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]+' ('+kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]+')' for repr_uri in entity_repr_list])
+#             properties_and_prop_enunciates_dict = kb_api.get_properties_of_object(kb, found_entity_uri)
+#             properties_uris = list(properties_and_prop_enunciates_dict.keys())
+#             properties_enunciates = properties_and_prop_enunciates_dict.values()
+#             properties_str = ""
+#             for i_e, enun in enumerate(properties_enunciates):
+#                 properties_str += f"\n            + {i_e}. {enun}"
+#             user_query = base_user_query + f"""
+# Mathematical entity information:
+# - Representations: {reprs_str}
+# - Properties:{properties_str}
+# """
+#             class EntityUpdateStudy(BaseModel):
+#                 """Results of the analysis of the stated entity and its properties against the new passage"""
+#                 confirmed_properties_ids: list[int] = Field(description="IDs of properties defined by the user that are confirmed again in the passage")
+#                 revoked_properties_ids: list[int] = Field(description="IDs of properties defined by the user that are revoked in the passage")
+#                 new_properties: list[Mathematical_property] = Field(description="List of specific mathematical properties or characteristics of the entity. They may be resolved or unresolved")
+#                 new_representations_for_same_entity: list[Written_representation] = Field(description="List of newly found written representations that represent the exact same mathematical object")
+
+#             messages = [
+#                 ("system", system_query),
+#                 ("user", user_query)
+#             ]
+
+#             response = llm_api.invoke_client("non_thinking", messages, response_format=EntityUpdateStudy)
+
+#             print(user_query)
+#             print(response)
+
+#             for confirmed_prop_id in response.confirmed_properties_ids:
+#                 prop_uri = properties_uris[confirmed_prop_id]
+#                 kb_api.add_object_property_to_kb(prop_uri, "confirmed_in", chunk_uri, kb)
+#             for revoked_prop_id in response.revoked_properties_ids:
+#                 prop_uri = properties_uris[revoked_prop_id]
+#                 kb_api.add_object_property_to_kb(prop_uri, "revoked_in", chunk_uri, kb)
+#             for new_prop in response.new_properties:
+#                 prop_uri = kb_api.add_new_pydantic_object_to_kb(new_prop, kb, ["property_enunciate"])
+#                 kb_api.add_object_property_to_kb(found_entity_uri, "has_property", prop_uri, kb)
+#                 kb_api.add_object_property_to_kb(prop_uri, "proposed_in", chunk_uri, kb)
+#                 if new_prop.is_confirmed:
+#                     kb_api.add_object_property_to_kb(prop_uri, "confirmed_in", chunk_uri, kb)
+#             for new_repr in response.new_representations_for_same_entity:
+#                 repr_uri = kb_api.get_representation_uri_from_pydantic_model(new_repr)
+#                 if kb_api.is_object_in_kb(repr_uri, kb):
+#                     # Representation already within the knowledge base. If it does appear in this chunk, assign it to the proposed entity.
+#                     # Otherwise ignore it.
+#                     if repr_uri in [r for d in found_entities_and_repr_dict.values() for r in d.values()]:
+#                         kb_api.add_object_property_to_kb(found_entity_uri, "written_as", repr_uri, kb)
+#                         print(f"Repres. {new_repr} was already present in chunk. Added written_as property for this entity")
+#                     else:
+#                         print(f"Repres. {new_repr} already exists in KB but is not found in the chunk. Ignoring.")
+#                         continue
+#                 else:
+#                     kb_api.add_representation_of_mathematical_entity(kb, new_repr, found_entity_uri)
+#                     repr_class = kb_api.get_owl_class_of_object(kb,repr_uri)
+#                     if repr_class == "Mathematical_representation":
+#                         repr_type = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0])
+#                         repr_str = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0])
+#                         if repr_type == "latex":
+#                             slt_str = get_slt_str_from_latex(repr_str)
+#                         elif repr_type == "mathml":
+#                             slt_str = get_slt_str_from_mathml_str(repr_str)
+#                         else:
+#                             logger.warning(f"Type unknown for representation {new_repr}. Could not create SLT")
+#                             continue
+#                         kb_api.add_data_property_to_kb(repr_uri, "representation_slt", slt_str, kb)
+#                         logger.info(f"Created SLT '{slt_str}' for representation '{repr_str}'")
+#                         repr_slt = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_slt")[0])
+#                         kb_api.add_object_property_to_kb(found_entity_uri, "written_as", repr_uri, kb)
+#                         for disp_math_id in chunk_info["display_math_ids"]:
+#                             disp_math_info = article_processor.display_math_dict[disp_math_id]
+#                             exact_matches = search_slt_in_doc_slt(repr_slt, disp_math_info["slt_str"], flexible_format=False)
+#                             if exact_matches:
+#                                 doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+#                                 kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
+#                                 logging.info(f"Added found_in property for Mathematical_representation with SLT {repr_slt} towards Display_math with index_id {disp_math_id}")         
+#                         for inl_math_id in chunk_info["inline_math_ids"]:
+#                             inl_math_info = article_processor.inline_math_dict[inl_math_id]
+#                             exact_matches = search_slt_in_doc_slt(repr_slt, inl_math_info["slt_str"], flexible_format=False)
+#                             if exact_matches:
+#                                 doc_part_uri = kb_api.get_object_uri_by_index_id(kb, inl_math_id, "Inline_math")
+#                                 kb_api.add_object_property_to_kb(repr_uri, "found_in", doc_part_uri, kb)
+#                                 logging.info(f"Added found_in property for Mathematical_representation with SLT {repr_slt} towards Inline_math with index_id {inl_math_id}")
+                        
+#                     elif repr_class == "Text_representation":
+#                         repr_str = str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0])
+#                         if article_processor.find_str_in_chunk(repr_str, chunk_id):
+#                             kb_api.add_object_property_to_kb(repr_uri, "found_in", chunk_uri, kb)
+#                             logging.info(f"Added found_in property for Text_representation with string {repr_str} towards Chunk with index_id {chunk_id}")
+
+#                     else:
+#                         logging.warning(f"Invalid OWL class {repr_class} for representation {repr_uri}.")
+
+#                     # Check if it was found through any of the previous searches. Otherwise, remove the representation altogether.
+#                     found_in_list = kb_api.get_object_property_of_object(kb, repr_uri, "found_in")
+#                     if not found_in_list:
+#                         print(f"Repres. {new_repr} was just created but is not found in the chunk. Deleting it")
+#                         kb_api.remove_object_from_kb(repr_str, kb)
+            
+#     serialized_kb = kb.serialize(format="ttl")
+#     state["knowledge_base"] = serialized_kb
+#     state["last_node_status"] = {}
+#     return state

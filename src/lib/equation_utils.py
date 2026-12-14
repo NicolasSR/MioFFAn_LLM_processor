@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from itertools import combinations
 from copy import deepcopy
+from typing import TypedDict
 
 import pypandoc
 from lxml import etree
@@ -289,3 +290,67 @@ def apply_all_macros_in_mathml_str(doc_slt, doc_mathml_str, macros_to_ignore = N
     if conflicted_macro_ids:
         logger.warning(f'Conflicted macro IDs: {str(conflicted_macro_ids)}. When trying to apply macros onto {doc_slt.tostring()}')
     return mathml_str_with_macros
+
+def get_macro_ids_to_mathml_ids_from_segmented_mathml(segmented_mathml_str):
+    root = etree.fromstring(segmented_mathml_str)
+    macro_pattern = re.compile(r"::Macro:([^:]+)::")
+    
+    results = {
+        match.group(1): elem.get("id")
+        for elem in root.iter()
+        if elem.text and (match := macro_pattern.search(elem.text))
+    }
+    return results
+
+def get_fragment_of_mathml_based_on_mathml_ids(mathml_ids_list, doc_mathm_str):
+    root = etree.fromstring(doc_mathm_str)
+    if len(mathml_ids_list) == 1:
+        matches = root.xpath('//*[@id=$target_id]', target_id=mathml_ids_list[0])
+        if len(matches) >= 1:
+            if len(matches) > 1:
+                logger.error(f"Multiple MathML elements had ID: {mathml_ids_list[0]}. Using only first occurrence.")
+            elem = matches[0]
+            new_math = etree.Element("math")
+            new_math.append(deepcopy(elem))
+            return etree.tostring(new_math, encoding="unicode")
+        else:
+            logger.error(f"No MathML element had ID {mathml_ids_list[0]}.")
+            return None
+    else:
+        id_set = set(mathml_ids_list)
+        targets = [elem for elem in root.iter() if elem.get("id") in id_set]
+
+        if len(targets) <= 1:
+            elem_list = targets
+        else:
+            # Build root-to-element paths for every target
+            paths = [list(elem.iterancestors())[::-1] + [elem] for elem in targets]
+
+            # Find the deepest node shared by all paths (the LCA)
+            lca_depth = 0
+            for level in zip(*paths):
+                if all(node == level[0] for node in level):
+                    lca_depth += 1
+                else:
+                    break
+            lca_depth -= 1
+            lca = paths[0][lca_depth]
+
+            # Case 1: One of the target IDs already encompasses all the others
+            if lca in targets:
+                elem_list = [lca]
+
+            # Case 2: Return the contiguous slice of LCA's children spanning all targets
+            children = list(lca)
+            indices = [lca.index(path[lca_depth + 1]) for path in paths]
+            elem_list =  children[min(indices) : max(indices) + 1]
+
+        new_math = etree.Element("math")
+        mrow = etree.SubElement(new_math, "mrow")
+
+        for elem in elem_list:
+            mrow.append(deepcopy(elem))
+
+        return etree.tostring(new_math, encoding="unicode")
+
+    

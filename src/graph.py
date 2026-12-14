@@ -17,7 +17,8 @@ from src.nodes.entity_extraction_nodes import (
     search_written_representations_in_whole_article_node,
     get_informal_properties_from_whole_paper_node,
     find_overlaps_in_proposed_entities_node,
-    segment_eoi_node
+    segment_eoi_node,
+    mioffan_segmentation_review_node
 )
 from src.nodes.conditional_edges import (
     should_rerun_deduplicate_entities_from_extract_node,
@@ -41,7 +42,8 @@ def _build_graph() -> StateGraph:
     graph.add_node("get_informal_properties_from_whole_paper_node", get_informal_properties_from_whole_paper_node)
     graph.add_node("find_overlaps_in_proposed_entities_node",find_overlaps_in_proposed_entities_node)
     graph.add_node("segment_eoi_node",segment_eoi_node)
-    # graph.add_node("paper_wide_exploration_of_entities", paper_wide_exploration_of_entities_node)
+    graph.add_node("mioffan_segmentation_review_node",mioffan_segmentation_review_node)
+    
     
     graph.add_edge(START, "ner_on_extract_node")
     graph.add_edge("ner_on_extract_node", "deduplicate_entities_from_extract_node")
@@ -71,9 +73,10 @@ def _build_graph() -> StateGraph:
         should_rerun_from_deduplicate_entities,
         {
             "rerun": "deduplicate_entities_from_extract_node",
-            "continue": END
+            "continue": "mioffan_segmentation_review_node"
         }
     )
+    graph.add_edge("mioffan_segmentation_review_node", END)
     # graph.add_edge("segment_eoi_node", END)
 
     

@@ -25,7 +25,9 @@ from src.lib.equation_utils import (
     find_segmentation_overlaps_with_same_query_slt,
     find_segmentation_overlaps_with_different_query_slts,
     apply_single_macro_in_mathml_str,
-    apply_all_macros_in_mathml_str
+    apply_all_macros_in_mathml_str,
+    get_macro_ids_to_mathml_ids_from_segmented_mathml,
+    get_fragment_of_mathml_based_on_mathml_ids
 )
 
 logger = logging.getLogger(__name__)
@@ -771,6 +773,11 @@ def segment_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> Graph
     if "segment_eoi_node_calls" not in state:
         state["segment_eoi_node_calls"] = 0
 
+    # Assign a code variable name to each entity. It should remain the same between this node and the mioffan_segmentation_review_node
+    all_mathematical_entities_uris = kb_api.get_objects_of_owl_class("Mathematical_entity", kb)
+    for i, entity_uri in enumerate(all_mathematical_entities_uris):
+        kb_api.add_data_property_to_kb(entity_uri, "code_variable_name", "placeholder_var_auto_"+str(i), kb)
+
     for disp_math_id in article_processor.eoi["display_math_ids"]:
         doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
         # formula_slt= article_processor.display_math_dict[disp_math_id]["slt_str"]
@@ -809,10 +816,12 @@ def segment_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> Graph
             slt_1 = ordered_repr_slts_list[index_1]
             if len(slt_0) < len(slt_1):
                 segmentation_index_small = overlap[0]
+                segmentation_index_large = overlap[1]
                 repr_and_entity_uris_small = ordered_repr_and_entity_uris_list[index_0]
                 repr_and_entity_uris_large = ordered_repr_and_entity_uris_list[index_1]
             else:
                 segmentation_index_small = overlap[1]
+                segmentation_index_large = overlap[0]
                 repr_and_entity_uris_small = ordered_repr_and_entity_uris_list[index_1]
                 repr_and_entity_uris_large = ordered_repr_and_entity_uris_list[index_0]
 
@@ -826,18 +835,11 @@ def segment_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> Graph
 
             if contains_entity and contains_representation:
                 ignore_in_main_expression.append(segmentation_index_small)
-                extra_expressions.append((repr_and_entity_uris_large, repr_and_entity_uris_small))
+                extra_expressions.append((segmentation_index_large, segmentation_index_small))
             else:
                 # In case of overlap where the smaller entity is not contained within the larger, get only the larger one.
                 # In this case we do not need to add a supplementary expression to break the larger expression down.
                 ignore_in_main_expression.append(segmentation_index_small)
-
-        print(ignore_in_main_expression)
-        print(extra_expressions)
-
-
-        mathml_with_macros = apply_all_macros_in_mathml_str(doc_slt, doc_mathml_str, macros_to_ignore = ignore_in_main_expression)
-        print(mathml_with_macros)
 
         macro_regex_pattern = re.compile(r"S!([^,\[\]]*)::::")
         matches = macro_regex_pattern.findall(segmented_doc_slt_str)
@@ -846,6 +848,47 @@ def segment_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> Graph
             symbol, style = match.split('¡')
             if symbol not in ["−", ")", "=", "+", "(", "&comma;", "&lsqb;", "&rsqb;"] and not symbol.isnumeric():
                 unassigned_symbols_set.add((symbol,*[article_processor.mathvariant_flags_dict[c] for c in style]))
+
+        mathml_with_macros = apply_all_macros_in_mathml_str(doc_slt, doc_mathml_str, macros_to_ignore = ignore_in_main_expression)
+        print(mathml_with_macros)
+
+        # Delete all previous Mathml_element objects for this Display_math.
+
+        previous_mathml_elements_and_groups = kb_api.get_all_mathml_elements_in_subdocument_part(kb, doc_part_uri)
+        for mathml_elem in previous_mathml_elements_and_groups:
+            kb_api.remove_object_from_kb(mathml_elem, kb)
+
+        # Set the newly obtained ones
+        macro_ids_to_mathml_ids_dict = get_macro_ids_to_mathml_ids_from_segmented_mathml(mathml_with_macros)
+        macro_ids_to_mathml_elements_or_groups_dict = dict()
+        for macro_id, mathml_ids in macro_ids_to_mathml_ids_dict.items():
+            repr_and_entity_uris_dict = ordered_repr_and_entity_uris_list[int(macro_id.split('.')[0])]
+            mathml_elem_or_group_uri = kb_api.add_mathml_element_to_kb(kb, mathml_ids, doc_part_uri)
+            kb_api.add_object_property_to_kb(repr_and_entity_uris_dict["entity_uri"], "is_meaning_of_mathml", mathml_elem_or_group_uri, kb)
+            kb_api.add_object_property_to_kb(repr_and_entity_uris_dict["repr_uri"], "represents_mathml", mathml_elem_or_group_uri, kb)
+            macro_ids_to_mathml_elements_or_groups_dict[macro_id] = mathml_elem_or_group_uri
+
+        while extra_expressions:
+            idxs_to_remove = []
+            for i, (outer_macro_id, inner_macro_id) in enumerate(extra_expressions):
+                if outer_macro_id in macro_ids_to_mathml_elements_or_groups_dict:
+                    mathml_with_individual_macro = apply_single_macro_in_mathml_str(inner_macro_id, doc_slt, doc_mathml_str)
+                    macro_ids_to_mathml_ids_dict = get_macro_ids_to_mathml_ids_from_segmented_mathml(mathml_with_individual_macro)
+                    if len(macro_ids_to_mathml_ids_dict) > 1:
+                        logger.error(f"Obtained multiple macro_id to mathml_id entries during examination of a single macro ({inner_macro_id})")
+                    mathml_ids = macro_ids_to_mathml_ids_dict[inner_macro_id] 
+                    repr_and_entity_uris_dict = ordered_repr_and_entity_uris_list[int(inner_macro_id.split('.')[0])]
+                    mathml_elem_or_group_uri = kb_api.add_mathml_element_to_kb(kb, mathml_ids, doc_part_uri)
+                    kb_api.add_object_property_to_kb(repr_and_entity_uris_dict["entity_uri"], "is_meaning_of_mathml", mathml_elem_or_group_uri, kb)
+                    kb_api.add_object_property_to_kb(repr_and_entity_uris_dict["repr_uri"], "represents_mathml", mathml_elem_or_group_uri, kb)
+                    macro_ids_to_mathml_elements_or_groups_dict[inner_macro_id] = mathml_elem_or_group_uri
+                    outer_mathml_elem_or_group_uri = macro_ids_to_mathml_elements_or_groups_dict[outer_macro_id]
+                    kb_api.add_object_property_to_kb(mathml_elem_or_group_uri, "sub_document_part_of", outer_mathml_elem_or_group_uri, kb)
+
+                    idxs_to_remove.append(i)
+
+            for i in sorted(idxs_to_remove, reverse=True):
+                del(extra_expressions[i])
 
     if unassigned_symbols_set and state["segment_eoi_node_calls"] < 1:
 
@@ -920,17 +963,64 @@ def segment_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> Graph
     state["knowledge_base"] = serialized_kb
     return state
 
+def wait_for_human_modification_of_segmentation(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+    """This node just sends the knowledge base to MioFFAn, waits for the user to modify the segmentation and retrieves the modified knowledge base"""
+
+    logger.info("ENTERED 'segment_eoi_node' node")
+    
+    llm_api = runtime.context["llm_api"]
+    article_processor = runtime.context["article_processor"]
+
+    kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+    
+    # Output knowledge base to MioFFAN
+    # Retrieve modified knowledge base from MioFFAn
+
+    # ========================================================
+    # We will temporarily make modifications to the knowledge base manually here, to simulate the MioFFAN interaction
+    
+    # REMOVE LATER
+    
+    disp_math_uri = article_processor.eoi["display_math_ids"][0]
+
+    def _add_new_entity_with_code_var_name(code_var_name):
+        new_entity_info = Mathematical_entites_list(
+            mathematical_entities_list = [{
+            "representations_list": [],
+            "properties_list": [],
+            "is_standard_operator": False
+        }])
+        entities_uri = kb_api.add_entities_from_mathematical_entities_list(kb, new_entity_info.mathematical_entities_list, "")
+        kb_api.add_data_property_to_kb(entities_uri[0], "code_variable_name", code_var_name, kb)
+        return entities_uri[0]
+
+    entity_1_uri = _add_new_entity_with_code_var_name("placeholder_manual_1")
+    mathml_elem_or_group_uri = kb_api.add_mathml_element_to_kb(kb, "mi_534-mi_536", disp_math_uri)
+    kb_api.add_object_property_to_kb(entity_1_uri, "is_meaning_of_mathml", mathml_elem_or_group_uri)
+
+    # ========================================================
+
+
+    serialized_kb = kb.serialize(format="ttl")
+    state["knowledge_base"] = serialized_kb
+
+    return state
+
+
 def mioffan_segmentation_review_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
     """Send segmentation info to MioFFAn and process the corrected ground truth retrieved back"""
 
-
     """
-    The ouptut from MioFFAn's segmentation is presented in therms of:
-        - Included Mi IDs for groups
-        - Comp Tag IDs
-    
-    For example, if we want to create a group from: 
-    
+    The ouptut from MioFFAn's segmentation is presented in terms of:
+        - Mathml_element objects comprising mathml ids of elements within the EoI's display maths.
+        - Mathematical_entity objects linked to those Mathml elements and groups via the is_meaning_of_mathml object property.
+    Within the rdflib knowledge base.
+    Some of these Mathml_element and Mathematical_entity objects might have been created by this LLM-powered processor
+    beforehand. In that case, they already have an appropriate Mathematical_representation associated to them.
+    If a mathml element/group was added or the entity associated to an already-existing one was modifie, however, there will be no
+    Mathematical_representation associated.
+
+    As an example, the human reviewer might have added a group with mathml_id "mi_482-msub_90", which would correspond to:
     <mi mathvariant="normal" id="mi_482">∇</mi>
     <msub id="msub_90">
         <mrow>
@@ -940,27 +1030,12 @@ def mioffan_segmentation_review_node(state: GraphState, runtime: Runtime[GraphCo
         <mi id="mi_484">h</mi>
         </mrow>
     </msub>
-
-    Then we would have Included Mi IDs: ["mi_482","msub_90"]
-
-    And if we want to have a symbol:
-
-    <mo id="mo_8" stretchy="false">(</mo>
-
-    Then we would have Com Tag ID: mo_8
     
-    We agreed that the original article's HTML, and therefore aslo the MathML is our Source of Truth. So, if we want to avoid incompatibility issues,
-    we would need to annotate directly onto tat, not onto derived SLTs or latex.
+    In this case, we should get the SLT for this MathML snippet and check if there is any already-existing Mathematical_representation with the same one.
+    If so, just link that one to the Mathml_group through represents_mathml and to the corresponding Mathematical_entity through written_as
 
-    The first thing to do would be to check that every variable name and representation are compatible.
-    That is, the variable name represents a specific entity, and the representation obtained by the segmentation correction should be found (tangent-l SLT)
-    within the entity's representations.
-
-    If the variable name represents an existing entity and it has one or multiple new representations, save the representations alongside the existing ones.
-
-    If the variable name is new, create a blank entity just with the assigned representations.
-
-    WE DO NOT READ ANY DESCRIPTION BACK FROM MIOFFAN. THE ENTITIES' INFROMAL PROPERTIES WILL BE SHOWN FOR ORIENTATIVE PURPOSES TO THE USER, BUT CHANGES WILL BE IGNORED.
+    Note that, for the new entities written by the user, we do not take any information within the description or formal properties fields.
+    That infromation will be discarded to get it automatically from the paper. Corrections by the human reviewer in that sense will come later on.
     """
 
     logger.info("ENTERED 'mioffan_segmentation_review_node' node")
@@ -970,287 +1045,63 @@ def mioffan_segmentation_review_node(state: GraphState, runtime: Runtime[GraphCo
 
     kb = kb_api.parse_kb_from_string(state["knowledge_base"])
 
+
     for disp_math_id in article_processor.eoi["display_math_ids"]:
+
+        # Check representations for the mathml_element objects in the Display_math object.
         doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
-        found_entities_and_repr_dict = kb_api.get_found_entity_representations(kb, doc_part_uri)
-        ordered_repr_and_entity_uris_list = []
-        ordered_repr_slts_list = []
-        for entity_uri, repr_dict in found_entities_and_repr_dict.items():
-            for repr_uri in repr_dict["Mathematical_representation"]:
-                ordered_repr_and_entity_uris_list.append({'entity_uri': entity_uri, 'repr_uri': repr_uri})
-                ordered_repr_slts_list.append(str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_slt")[0]))
 
-        doc_mathml_str = article_processor.display_math_dict[disp_math_id]["mathml_str"]
-        doc_slt = get_slt_from_mathml_str(doc_mathml_str)
-        segment_doc_slt(ordered_repr_slts_list, doc_slt)
-        segmented_doc_slt_str = doc_slt.tostring(include_equivalence_ids_list=True)
-        print(segmented_doc_slt_str)
-        overlaps = find_segmentation_overlaps_with_same_query_slt(segmented_doc_slt_str)
-        if overlaps:
-            logger.error("Handling of segmentation overlap with the same query SLT is not implemented yet.")
-        overlaps = find_segmentation_overlaps_with_different_query_slts(segmented_doc_slt_str)
-        for i, repr in enumerate(ordered_repr_slts_list):
-            print(f"{i}. {repr}")
+        mathml_elements_and_groups = kb_api.get_all_mathml_elements_in_subdocument_part(kb, doc_part_uri)
 
-        ignore_in_main_expression = []
-        extra_expressions = []
-
-        print(overlaps)
-        for overlap in overlaps:
-            index_0 = int(overlap[0].split('.')[0])
-            index_1 = int(overlap[1].split('.')[0])
-            slt_0 = ordered_repr_slts_list[index_0]
-            slt_1 = ordered_repr_slts_list[index_1]
-            if len(slt_0) < len(slt_1):
-                segmentation_index_small = overlap[0]
-                repr_and_entity_uris_small = ordered_repr_and_entity_uris_list[index_0]
-                repr_and_entity_uris_large = ordered_repr_and_entity_uris_list[index_1]
+        for mathml_elem_uri in mathml_elements_and_groups:
+            mathml_ids = str(kb_api.get_data_property_of_object(kb, mathml_elem_uri, "index_id")[0])
+            linked_repr_uris_list = kb_api.get_subject_of_object_property(kb, mathml_elem_uri, "represents_mathml")
+            linked_entity_uri = kb_api.get_subject_of_object_property(kb, mathml_elem_uri, "is_meaning_of_mathml")[0]
+            if len(linked_repr_uris_list) >= 1:
+                # Representation already exists and is linked to the Mathml_element, but might not be linked to the corresponding Mathematical_entity
+                linked_repr_uri = linked_repr_uris_list[0]
+                repr_list_of_linked_entity = kb_api.get_representations_of_object(kb, linked_entity_uri)
+                if linked_repr_uri not in repr_list_of_linked_entity:
+                    kb_api.add_object_property_to_kb(linked_entity_uri, "written_as", linked_repr_uri, kb)
+                if len(linked_repr_uris_list) > 1:
+                    logger.error(f"Multiple objects are linked to Mathml_element {mathml_ids} through the represents_mathml property. Taking only the first one.")
             else:
-                segmentation_index_small = overlap[1]
-                repr_and_entity_uris_small = ordered_repr_and_entity_uris_list[index_1]
-                repr_and_entity_uris_large = ordered_repr_and_entity_uris_list[index_0]
-
-            entity_uri_small = repr_and_entity_uris_small["entity_uri"]
-            entity_uri_large = repr_and_entity_uris_large["entity_uri"]
-            repr_uri_small = repr_and_entity_uris_small["repr_uri"]
-            repr_uri_large = repr_and_entity_uris_large["repr_uri"]
-
-            contains_entity = entity_uri_small in kb_api.get_object_property_of_object(kb, entity_uri_large, "contains_entity")
-            contains_representation = repr_uri_small in kb_api.get_object_property_of_object(kb, repr_uri_large, "contains_representation")
-
-            if contains_entity and contains_representation:
-                ignore_in_main_expression.append(segmentation_index_small)
-                extra_expressions.append((repr_and_entity_uris_large, repr_and_entity_uris_small))
-            else:
-                # In case of overlap where the smaller entity is not contained within the larger, get only the larger one.
-                # In this case we do not need to add a supplementary expression to break the larger expression down.
-                ignore_in_main_expression.append(segmentation_index_small)
-
-
-    for 
-
-
-
-
-
-    input = """<math>
-        <mi mathvariant="normal" id="mi_482">∇</mi>
-        <msub id="msub_90">
-          <mrow>
-            <mi mathvariant="bold-italic" id="mi_483">u</mi>
-          </mrow>
-          <mrow>
-            <mi id="mi_484">h</mi>
-          </mrow>
-        </msub>
-    </math>"""
-
-    new_repr_latex = mathml_to_latex
-
-
+                # Representation is not linked to the Mathml_element, and may or may not exist.
+                mathml_fragment = get_fragment_of_mathml_based_on_mathml_ids(mathml_ids.split('-'), article_processor.display_math_dict[disp_math_id]["mathml_str"])
+                if mathml_fragment is None:
+                    logger.error(f"Could not get a MathML fragment with mathml ids {mathml_ids.split('-')} from Display_math {disp_math_id}")
+                    continue
+                else:
+                    mathml_fragment_slt = get_slt_str_from_mathml_str(mathml_fragment)
+                    equivalent_representations_list = kb_api.get_mathematical_representations_by_slt(kb, mathml_fragment_slt)
     
-
-
-
-
-    system_query=f"""
-    You are a research assistant providing assistance to understanding scientific papers. Specifically, understanding mathematical formulations within them.
-    You are given some paragraphs from a scientific paper, with some mathematical formulation.
-    You are also given information of mathematical entities that appear in the full paper and may (or may not) appear within those paragraphs.
-    The information consists of notation for it (LaTeX and possibly textual) and properties that have been observed in other sections.
-    Finally, you are given a representation that has to become an entity of its own.
-    Your task is to give it some initial properties and alternative notations, if there are any relevant ones.
-    """
-    
-    user_query=f"""
-    Paragraphs: {article_processor.eoi["text"]}
-    """
-    
-            for i, entity_and_repr_uris_dict in enumerate(ordered_repr_and_entity_uris_list):
-                entity_uri = entity_and_repr_uris_dict["entity_uri"]
-                entity_repr_list = [r for l in kb_api.get_representations_of_object(kb, entity_uri).values() for r in l]
-                reprs_str = ', '.join([kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]+' ('+kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]+')' for repr_uri in entity_repr_list])
-                properties_and_prop_enunciates_dict = kb_api.get_properties_of_object(kb, entity_uri)
-                properties_enunciates = properties_and_prop_enunciates_dict.values()
-                properties_str = ""
-                for enun in properties_enunciates:
-                    properties_str += f"\n            + {enun}"
-    
-                user_query += f"""
-            Mathematical entity {i}:
-            - Representations: {reprs_str}
-            - Properties:{properties_str}
-            """
-                
-            user_query += f"""
-            Unassigned symbols: 
-            {unassigned_symbols_str}
-            """
-                
-            messages = [
-                        ("system", system_query),
-                        ("user", user_query)
-                    ]
-
-
-
-
-
-
-        # latex_with_macros = mathml_to_latex(mathml_with_macros)
+                    if equivalent_representations_list:
+                        equivalent_repr_uri = equivalent_representations_list[0]
+                        kb_api.add_object_property_to_kb(linked_entity_uri, "written_as", equivalent_repr_uri, kb)
+                        kb_api.add_object_property_to_kb(equivalent_repr_uri, "represents_mathml", mathml_elem_uri, kb)
+                        logger.info(f"MathML fragment with mathml_ids {mathml_ids} corresponds to already-existing Mathematical_representation.")
+                    else:
+                        logger.info(f"Adding new Mathematical_representation for MathML fragment with mathml_ids {mathml_ids}.")
+                        latex_fragment = mathml_to_latex(mathml_fragment)
+                        # Check that SLT from latex is still the same (it should be)
+                        if mathml_fragment_slt == get_slt_str_from_latex(latex_fragment):
+                            new_representation = Written_representation(
+                                representation_str = latex_fragment,
+                                representation_type = "latex"
+                            )
+                        else:
+                            logger.error(f"Original MathML and derived latex fragment ({latex_fragment}) are not equal. Continuing by using MathML only.")
+                            new_representation = Written_representation(
+                                representation_str = mathml_fragment,
+                                representation_type = "mathml"
+                            )
+                        repr_uri = kb_api.add_representation_of_mathematical_entity(kb, new_representation, linked_entity_uri)
+                        kb_api.add_data_property_to_kb(repr_uri, "representation_slt", mathml_fragment_slt, kb)
+                        kb_api.add_object_property_to_kb(linked_entity_uri, "written_as", repr_uri, kb)
+                        kb_api.add_object_property_to_kb(repr_uri, "represents_mathml", mathml_elem_uri, kb)
         
-        # macro_regex_pattern = re.compile(r"\{::Macro:(\d+)\.\d+::\}")
-        # latex_with_macros = macro_regex_pattern.sub(r'\\macro\g<1>', latex_with_macros)
-
-        # latex_with_macros = r"\macro7 + (\macro11\nabla\macro12,\nabla\macro15) - (\macro9\macro12\macro0,\macro15) - (\macro3,\macro8\macro15) = (\macro1,\macro15)\ ,(\macro6,\macro8\macro12) + \macro10\left\lbrack (\nabla\macro6,\nabla\macro3 + \macro13\macro12 - 2\macro9\macro12\macro0) + {(\nabla\macro6\macro14\macro2,\macro11\macro5\macro12)}_\macro4 \right\rbrack = \macro10(\macro1,\nabla\macro6)"
-
-
-        # print(latex_with_macros)
-
-        # system_query=f"""
-        # You are a research assistant providing assistance to understanding scientific papers. Specifically, understanding mathematical formulations within them.
-        # You are given some paragraphs from a scientific paper, with some mathematical formulation.
-        # You are also given information about a series of mathematical entities that appear in the full paper and may (or may not) appear within those paragraphs.
-        # Each entity is identified by a number, and the provided information consists of notation for it (LaTeX and possibly textual) and properties that have been observed in other sections.
-        # One of the mathematical expressions is shown again, and then some of its symbols are replaced by macros corresponding to the mathematical entities presented above.
-        # Your task is to determine if there is macro that is wrongly assigned (specify the number of the entity to which the incorrect macro corresponds).
-        # """
-        
-        # user_query=f"""
-        # Paragraphs: {article_processor.eoi["text"]}
-        # """
-
-        # for i, entity_and_repr_uris_dict in enumerate(ordered_repr_and_entity_uris_list):
-        #     entity_uri = entity_and_repr_uris_dict["entity_uri"]
-        #     entity_repr_list = [r for l in kb_api.get_representations_of_object(kb, entity_uri).values() for r in l]
-        #     reprs_str = ', '.join([kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]+' ('+kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]+')' for repr_uri in entity_repr_list])
-        #     properties_and_prop_enunciates_dict = kb_api.get_properties_of_object(kb, entity_uri)
-        #     properties_enunciates = properties_and_prop_enunciates_dict.values()
-        #     properties_str = ""
-        #     for enun in properties_enunciates:
-        #         properties_str += f"\n            + {enun}"
-
-        #     user_query += f"""
-        # Mathematical entity {i}:
-        # - Representations: {reprs_str}
-        # - Properties:{properties_str}
-        
-        # """
-
-        # user_query += f"""
-        # Expression to substitute:
-        # {article_processor.display_math_dict[disp_math_id]["latex_str"]}
-
-        # Substituted expression:
-        # {latex_with_macros}
-
-        # IDs for entities with wrong macro assignation:
-        # """
-
-        # messages = [
-        #     ("system", system_query),
-        #     ("user", user_query)
-        # ]
-
-        # class ListOfWronglyAssignedEntitiesIDs(BaseModel):
-        #     """List of entities IDs for which some macro has been wrongly assigned"""
-        #     list_of_wrongly_assigned_entities_ids: list[int] = Field(description="""List of entities IDs for which some macro has been wrongly assigned""")
-
-        # response = llm_api.invoke_client("non_thinking", messages)
-        # # response = llm_api.invoke_client("non_thinking", messages, response_format=ListOfWronglyAssignedEntitiesIDs)
-        # # response = llm_api.invoke_client("thinking", messages, response_format=ListOfWronglyAssignedEntitiesIDs)
-
-        # print(user_query)
-        # print(response)
-        
-
-
-
-
-
-
-
-
-
-
-
-
-        # # for overlap in overlaps:
-        # overlap = overlaps[0]
-        # mathml_option_0 = apply_single_macro_in_mathml_str(overlap[0], doc_slt, doc_mathml_str)
-        # mathml_option_1 = apply_single_macro_in_mathml_str(overlap[1], doc_slt, doc_mathml_str)
-
-        # latex_option_0 = mathml_to_latex(mathml_option_0).replace(f'{{::Macro:{str(overlap[0])}::}}',r'\macro1')
-        # latex_option_1 = mathml_to_latex(mathml_option_1).replace(f'{{::Macro:{str(overlap[1])}::}}',r'\macro2')
-
-        # system_query=f"""
-        # You are a research assistant providing assistance to understanding scientific papers. Specifically, understanding mathematical formulations within them.
-        # You are given some paragraphs from a scientific paper, with some mathematical formulation.
-        # You are also given information two mathematical entities that appear in the full paper and may (or may not) appear within those paragraphs.
-        # The information consists of notation for it (LaTeX and possibly textual) and properties that have been observed in other sections.
-        # The goal is to take a specific mathematical expression from those paragraphs and replace some LaTeX symbols by a macro that references one of the two proposed entities.
-        # You are given the original LaTeX expression, and the two versions applying each macro at a specific location.
-        # Your output should be which of the modified versions is correct (via a numerical value):
-        #     0. none,
-        #     1. the first,
-        #     2. the second, or
-        #     3. both.
-        # """
-
-        # user_query=f"""
-        # Paragraphs: {article_processor.eoi["text"]}
-        # """
-
-        # for i in [0,1]:
-        #     entity_uri = ordered_repr_and_entity_uris_list[int(overlap[i].split('.')[0])]["entity_uri"]
-        #     entity_repr_list = [r for l in kb_api.get_representations_of_object(kb, entity_uri).values() for r in l]
-        #     reprs_str = ', '.join([kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]+' ('+kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]+')' for repr_uri in entity_repr_list])
-        #     properties_and_prop_enunciates_dict = kb_api.get_properties_of_object(kb, entity_uri)
-        #     properties_enunciates = properties_and_prop_enunciates_dict.values()
-        #     properties_str = ""
-        #     for enun in properties_enunciates:
-        #         properties_str += f"\n            + {enun}"
-
-        #     user_query += f"""
-        # Mathematical entity {i+1}:
-        # - Representations: {reprs_str}
-        # - Properties:{properties_str}
-
-        # """
-
-        # user_query += f"""
-        # Original expression:
-        # {article_processor.display_math_dict[disp_math_id]["latex_str"]}
-
-        # Macro for entity 1:
-        # {latex_option_0}
-
-        # Macro for entity 2:
-        # {latex_option_1}
-
-        # Correct option:
-        # """
-
-        # messages = [
-        #     ("system", system_query),
-        #     ("user", user_query)
-        # ]
-
-        # response = llm_api.invoke_client("non_thinking", messages)
-
-        # print(user_query)
-        # print(response)
-
-
-            
-        
-
-        
-
-
-
-
-
-
-
-
+                            
+    serialized_kb = kb.serialize(format="ttl")
+    state["knowledge_base"] = serialized_kb
+    state["last_node_status"] = {}
+    return state
