@@ -493,6 +493,8 @@ Paragraphs: {chunk_info["text"]}
 
         found_entities_and_repr_dict = kb_api.get_found_entity_representations(kb, chunk_uri)
 
+        # TODO Whenever a new representation is detected through the one of these evaluations, it is not searched through the whole paper. Therefore future chunks where only this new representation appears will not be studied. 
+
         if state["new_entities_uris"]:
             found_entities_and_repr_dict = {k: v for k, v in found_entities_and_repr_dict.items() if str(k) in state["new_entities_uris"]}
 
@@ -963,10 +965,10 @@ def segment_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> Graph
     state["knowledge_base"] = serialized_kb
     return state
 
-def wait_for_human_modification_of_segmentation(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+def wait_for_human_modification_of_segmentation_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
     """This node just sends the knowledge base to MioFFAn, waits for the user to modify the segmentation and retrieves the modified knowledge base"""
 
-    logger.info("ENTERED 'segment_eoi_node' node")
+    logger.info("ENTERED 'wait_for_human_modification_of_segmentation_node' node")
     
     llm_api = runtime.context["llm_api"]
     article_processor = runtime.context["article_processor"]
@@ -981,7 +983,8 @@ def wait_for_human_modification_of_segmentation(state: GraphState, runtime: Runt
     
     # REMOVE LATER
     
-    disp_math_uri = article_processor.eoi["display_math_ids"][0]
+    disp_math_id = article_processor.eoi["display_math_ids"][0]
+    disp_math_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
 
     def _add_new_entity_with_code_var_name(code_var_name):
         new_entity_info = Mathematical_entites_list(
@@ -996,7 +999,7 @@ def wait_for_human_modification_of_segmentation(state: GraphState, runtime: Runt
 
     entity_1_uri = _add_new_entity_with_code_var_name("placeholder_manual_1")
     mathml_elem_or_group_uri = kb_api.add_mathml_element_to_kb(kb, "mi_534-mi_536", disp_math_uri)
-    kb_api.add_object_property_to_kb(entity_1_uri, "is_meaning_of_mathml", mathml_elem_or_group_uri)
+    kb_api.add_object_property_to_kb(entity_1_uri, "is_meaning_of_mathml", mathml_elem_or_group_uri, kb)
 
     # ========================================================
 

@@ -18,7 +18,13 @@ from src.nodes.entity_extraction_nodes import (
     get_informal_properties_from_whole_paper_node,
     find_overlaps_in_proposed_entities_node,
     segment_eoi_node,
+    wait_for_human_modification_of_segmentation_node,
     mioffan_segmentation_review_node
+)
+from src.nodes.entity_and_sog_assignment_nodes import (
+    search_eoi_math_representations_within_article_node,
+    get_informal_properties_for_new_entities_at_eoi,
+    unify_equivalent_entities_within_eoi
 )
 from src.nodes.conditional_edges import (
     should_rerun_deduplicate_entities_from_extract_node,
@@ -41,8 +47,12 @@ def _build_graph() -> StateGraph:
     graph.add_node("search_written_representations_in_whole_article_node", search_written_representations_in_whole_article_node)
     graph.add_node("get_informal_properties_from_whole_paper_node", get_informal_properties_from_whole_paper_node)
     graph.add_node("find_overlaps_in_proposed_entities_node",find_overlaps_in_proposed_entities_node)
-    graph.add_node("segment_eoi_node",segment_eoi_node)
-    graph.add_node("mioffan_segmentation_review_node",mioffan_segmentation_review_node)
+    graph.add_node("segment_eoi_node", segment_eoi_node)
+    graph.add_node("wait_for_human_modification_of_segmentation_node", wait_for_human_modification_of_segmentation_node)
+    graph.add_node("mioffan_segmentation_review_node", mioffan_segmentation_review_node)
+    graph.add_node("search_eoi_math_representations_within_article_node", search_eoi_math_representations_within_article_node)
+    graph.add_node("get_informal_properties_for_new_entities_at_eoi", get_informal_properties_for_new_entities_at_eoi)
+    graph.add_node("unify_equivalent_entities_within_eoi", unify_equivalent_entities_within_eoi)
     
     
     graph.add_edge(START, "ner_on_extract_node")
@@ -73,10 +83,15 @@ def _build_graph() -> StateGraph:
         should_rerun_from_deduplicate_entities,
         {
             "rerun": "deduplicate_entities_from_extract_node",
-            "continue": "mioffan_segmentation_review_node"
+            "continue": "wait_for_human_modification_of_segmentation_node"
         }
     )
-    graph.add_edge("mioffan_segmentation_review_node", END)
+    wait_for_human_modification_of_segmentation_node
+    graph.add_edge("wait_for_human_modification_of_segmentation_node", "mioffan_segmentation_review_node")
+    graph.add_edge("mioffan_segmentation_review_node", "search_eoi_math_representations_within_article_node")
+    graph.add_edge("search_eoi_math_representations_within_article_node", "get_informal_properties_for_new_entities_at_eoi")
+    graph.add_edge("get_informal_properties_for_new_entities_at_eoi", "unify_equivalent_entities_within_eoi")
+    graph.add_edge("unify_equivalent_entities_within_eoi", END)
     # graph.add_edge("segment_eoi_node", END)
 
     
