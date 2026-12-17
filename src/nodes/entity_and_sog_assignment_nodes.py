@@ -10,10 +10,10 @@ from src.graph_state import GraphState, GraphContext
 import src.lib.knowledge_base_api as kb_api
 from src.lib.generic_utils import get_hasse_diagram_for_lists_content
 from src.lib.pydantic_models import (
-    Mathematical_entites_list,
     Written_representation,
     Mathematical_property,
-    Written_representation
+    Written_representation,
+    Source_of_grounding
 )
 from src.lib.equation_utils import (
     mathml_to_latex,
@@ -71,7 +71,7 @@ def search_eoi_math_representations_within_article_node(state: GraphState, runti
     state["last_node_status"] = {}
     return state
 
-def get_informal_properties_for_new_entities_at_eoi(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+def get_informal_properties_for_new_entities_at_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
     """Go chunk by chunk and entity by entity obtaining new mathematical properties. This, only for the new entities associated to the EoI"""
 
     logger.info("ENTERED 'get_informal_properties_for_new_entities_at_eoi' node")
@@ -226,10 +226,10 @@ Mathematical entity information:
     return state
 
 
-def unify_equivalent_entities_within_eoi(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+def unify_equivalent_entities_within_eoi_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
     """Compare the current entities that form part of the EoI and decide whether any groups of them are actually the same entity with different representations. Example (f vs f(x))"""
 
-    logger.info("ENTERED 'unify_equivalent_entities_within_eoi' node")
+    logger.info("ENTERED 'unify_equivalent_entities_within_eoi_node' node")
     
     llm_api = runtime.context["llm_api"]
     article_processor = runtime.context["article_processor"]
@@ -297,12 +297,191 @@ Paragraphs: {article_processor.eoi["text"]}
     return state
 
 
-# def assign_sogs_to_informal_properties(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+def assign_sogs_to_informal_properties_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+    """For each chunk, check the Mathematical_property objects that have been either proposed or confirmed in it, and check for the specific HTML spans that state it"""
+
+    logger.info("ENTERED 'assign_sogs_to_informal_properties_node' node")
+    
+    llm_api = runtime.context["llm_api"]
+    article_processor = runtime.context["article_processor"]
+
+    kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+
+    entities_to_study_and_repr_string_dict = {}
+    for disp_math_id in article_processor.eoi["display_math_ids"]:
+        # Check representations for the mathml_element objects in the Display_math object.
+        doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+        mathml_elements_and_groups = kb_api.get_all_mathml_elements_in_subdocument_part(kb, doc_part_uri)
+        for mathml_elem_uri in mathml_elements_and_groups:
+            entity_uri = kb_api.get_subject_of_object_property(kb, mathml_elem_uri, "is_meaning_of_mathml")[0]
+            if entity_uri not in entities_to_study_and_repr_string_dict:
+                entity_repr_dict = kb_api.get_representations_of_object(kb, entity_uri)
+                repr_strs_list = [str(kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]) for repr_dict_val in entity_repr_dict.values() for repr_uri in repr_dict_val]
+                entities_to_study_and_repr_string_dict[entity_uri] = ", ".join(repr_strs_list)
+
+    first_entity_uri = list(entities_to_study_and_repr_string_dict.keys())[1]
+    entities_to_study_and_repr_string_dict = {first_entity_uri: entities_to_study_and_repr_string_dict[first_entity_uri]} # For now, only the first entity is studied. The rest are ignored. This is because the current implementation of this node is not able to handle multiple entities at once.
+
+    ordered_entity_and_sog_id_list = []
+    ordered_pairs_to_rerank = []
+    property_and_chunk_group_indexes = []
+    for chunk_id, chunk_info in enumerate(article_processor.chunks):
+
+        chunk_uri = kb_api.get_object_uri_by_index_id(kb, str(chunk_id), "Chunk")
+        chunk_windows = article_processor.get_chunk_text_latex_and_html_ids_by_sentence(chunk_id)
+
+        properties_to_study = set() 
+        properties_to_study.update(kb_api.get_subject_of_object_property(kb, chunk_uri, "proposed_in"))
+        properties_to_study.update(kb_api.get_subject_of_object_property(kb, chunk_uri, "confirmed_in"))
+
+        for property_uri in properties_to_study:
+            property_enunciate = str(kb_api.get_data_property_of_object(kb, property_uri, "property_enunciate")[0])
+            entity_uri = kb_api.get_subject_of_object_property(kb, property_uri, "has_property")[0]
+            if entity_uri in entities_to_study_and_repr_string_dict.keys():
+                repr_str = entities_to_study_and_repr_string_dict[entity_uri]
+                hypothesis= '[' + repr_str + '] ' + property_enunciate
+                property_and_chunk_group_indexes.append([])
+                for window in chunk_windows:
+                    ordered_pairs_to_rerank.append((window["text"], hypothesis))
+                    ordered_entity_and_sog_id_list.append((entity_uri, window["html_ids"]))
+                    property_and_chunk_group_indexes[-1].append(len(ordered_pairs_to_rerank) - 1)
+
+            if len(ordered_pairs_to_rerank) >= 200:
+                logger.info("Reranking set of {} hypothesis-premise pairs".format(len(ordered_pairs_to_rerank)))
+                premise_scores = llm_api.invoke_rerank_client(ordered_pairs_to_rerank)
+                for property_and_chunk_group_idxs in property_and_chunk_group_indexes:
+                    group_scores = [premise_scores[idx] for idx in property_and_chunk_group_idxs]
+                    best_score = max(group_scores)
+                    if best_score >= 0.9:
+                        best_premise_idx = property_and_chunk_group_idxs[group_scores.index(best_score)]
+                        selected_entity_and_sog_id = ordered_entity_and_sog_id_list[best_premise_idx]
+                        source_of_grounding = Source_of_grounding(index_id=selected_entity_and_sog_id[1])
+                        sog_uri = kb_api.get_hash_uri_from_pydantic_model_property(source_of_grounding, "index_id")
+                        if not kb_api.is_object_in_kb(sog_uri, kb):
+                            kb_api.add_new_pydantic_object_to_kb(source_of_grounding,kb, data_properties = ["index_id"], object_uri=sog_uri)
+                        kb_api.add_object_property_to_kb(selected_entity_and_sog_id[0], "grounded_via", sog_uri, kb)
+
+                ordered_entity_and_sog_id_list = []
+                ordered_pairs_to_rerank = []
+                property_and_chunk_group_indexes = []
+
+    serialized_kb = kb.serialize(format="ttl")
+    state["knowledge_base"] = serialized_kb
+    state["last_node_status"] = {}
+    return state
+
+def get_entity_descriptions_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+    """For each entity, compare the properties against the SoGs. """
+    
+    logger.info("ENTERED 'get_entity_descriptions_node' node")
+    
+    llm_api = runtime.context["llm_api"]
+    article_processor = runtime.context["article_processor"]
+
+    kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+
+    system_query=f"""
+    You are a research assistant providing assistance to understanding scientific papers. Specifically, understanding mathematical formulations within them.
+    You are given some paragraphs from a scientific paper, with some mathematical formulation.
+    You are also given about a mathematical entity that appears within those paragraphs.
+    The information consists of notation for it (textual and or LaTeX) and some informal properties that have been collected from the article.
+    Your task is to compare the informal properties against the explicit content within the article paragraphs and summarize the informal properties into a refined description.
+    Take into account that the user will have access to both the article paragraphs content (highlighted on the whole article text) and the generated description, so avoid redundancies in the latter one.
+    """
+
+    entities_to_study = set()
+    for disp_math_id in article_processor.eoi["display_math_ids"]:
+        doc_part_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+        mathml_elements_and_groups = kb_api.get_all_mathml_elements_in_subdocument_part(kb, doc_part_uri)
+        for mathml_elem_uri in mathml_elements_and_groups:
+            entity_uri = kb_api.get_subject_of_object_property(kb, mathml_elem_uri, "is_meaning_of_mathml")[0]
+            entities_to_study.add(entity_uri)
+
+    for entity_uri in entities_to_study:
+        entity_repr_list = [r for l in kb_api.get_representations_of_object(kb, entity_uri).values() for r in l]
+        reprs_str = ', '.join([kb_api.get_data_property_of_object(kb, repr_uri, "representation_str")[0]+' ('+kb_api.get_data_property_of_object(kb, repr_uri, "representation_type")[0]+')' for repr_uri in entity_repr_list])
+        properties_and_prop_enunciates_dict = kb_api.get_properties_of_object(kb, entity_uri)
+        properties_enunciates = properties_and_prop_enunciates_dict.values()
+        properties_str = ""
+        for enun in properties_enunciates:
+            properties_str += f"\n            + {enun}"
+        sog_html_indexes_list = [str(kb_api.get_data_property_of_object(kb, sog_uri, "index_id")[0]) for sog_uri in kb_api.get_object_property_of_object(kb, entity_uri, "grounded_via")]
+        print(f"SoG indexes: {sog_html_indexes_list}")
+        sog_contents_list = article_processor.get_text_in_html_indexes_batch(sog_html_indexes_list)
+        sog_contents_str = ""
+        for sog_content in sog_contents_list:
+            sog_contents_str += f"\n            + {sog_content}"
+
+        # if sog_contents_str:
+        user_query = f"""
+Article paragraphs:
+    {sog_contents_str}
+
+Mathematical entity information:
+- Representations: {reprs_str}
+- Informal properties:{properties_str}
+"""
+        messages = [
+            ("system", system_query),
+            ("user", user_query)
+        ]
+
+        class EntityDescription(BaseModel):
+            """Single string describing the nature of a Mathematical entity."""
+            entity_description_str: str = Field(description="Single string describing the nature of a Mathematical entity.")
+
+        response = llm_api.invoke_client("non_thinking", messages, response_format = EntityDescription)
+
+        print(user_query)
+        print(response.entity_description_str)
+
+        kb_api.add_data_property_to_kb(entity_uri, "entity_description_str", response.entity_description_str, kb)
+
+
+def wait_for_human_modification_of_entities_sogs_and_descriptions_node(state: GraphState, runtime: Runtime[GraphContext]) -> GraphState:
+    pass
+    # """This node just sends the knowledge base to MioFFAn, waits for the user to modify the assigned entities and the SoGs and description for each, and retrieves the modified knowledge base"""
+
+    # logger.info("ENTERED 'wait_for_human_modification_of_entities_sogs_and_descriptions_node' node")
+    
+    # llm_api = runtime.context["llm_api"]
+    # article_processor = runtime.context["article_processor"]
+
+    # kb = kb_api.parse_kb_from_string(state["knowledge_base"])
+    
+    # # Output knowledge base to MioFFAN
+    # # Retrieve modified knowledge base from MioFFAn
+
+    # # ========================================================
+    # # We will temporarily make modifications to the knowledge base manually here, to simulate the MioFFAN interaction
+    
+    # # REMOVE LATER
+    
+    # disp_math_id = article_processor.eoi["display_math_ids"][0]
+    # disp_math_uri = kb_api.get_object_uri_by_index_id(kb, disp_math_id, "Display_math")
+
+    # def _add_new_entity_with_code_var_name(code_var_name):
+    #     new_entity_info = Mathematical_entites_list(
+    #         mathematical_entities_list = [{
+    #         "representations_list": [],
+    #         "properties_list": [],
+    #         "is_standard_operator": False
+    #     }])
+    #     entities_uri = kb_api.add_entities_from_mathematical_entities_list(kb, new_entity_info.mathematical_entities_list, "")
+    #     kb_api.add_data_property_to_kb(entities_uri[0], "code_variable_name", code_var_name, kb)
+    #     return entities_uri[0]
+
+    # entity_1_uri = _add_new_entity_with_code_var_name("placeholder_manual_1")
+    # mathml_elem_or_group_uri = kb_api.add_mathml_element_to_kb(kb, "mi_534-mi_536", disp_math_uri)
+    # kb_api.add_object_property_to_kb(entity_1_uri, "is_meaning_of_mathml", mathml_elem_or_group_uri, kb)
+
+    # # ========================================================
+
+
+    # serialized_kb = kb.serialize(format="ttl")
+    # state["knowledge_base"] = serialized_kb
+
+    # return state
 
 
 
-
-#     serialized_kb = kb.serialize(format="ttl")
-#     state["knowledge_base"] = serialized_kb
-#     state["last_node_status"] = {}
-#     return state

@@ -29,7 +29,7 @@ def list_llm_connection_profiles():
         return {}
     with open(LOCAL_LLM_CONFIG_PATH, "r") as f:
         config = json.load(f)
-    return {profile: profile for profile in config.keys()}
+    return {profile: profile for profile in config["chat_llm_connections"].keys()}
 
 def _resolve_filename(dir_path: Path, filename_listing_method: Callable, target_filename: str | None, parser: ArgumentParser) -> str:
     inverted_files_dict = filename_listing_method()

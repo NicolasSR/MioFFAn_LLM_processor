@@ -29,3 +29,7 @@ class Mathematical_entity(BaseModel):
 class Mathematical_entites_list(BaseModel):
     """List of individual mathematical objects, e.g. variables, functions, sets..."""
     mathematical_entities_list: list[Mathematical_entity] = Field(description="List of individual mathematical objects, e.g. variables, functions, sets...")
+
+class Source_of_grounding(BaseModel):
+    """Localizable (via HTML IDs) group of contiguous span, p and/or math elements."""
+    index_id: str = Field(description="Unique identifier of the indexing object (article, chunk...) among all the objects in its category.")

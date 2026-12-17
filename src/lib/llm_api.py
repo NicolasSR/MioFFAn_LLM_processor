@@ -1,6 +1,7 @@
 import json
 import logging
 
+import httpx
 from langchain_openai import ChatOpenAI
 from langchain.agents import create_agent
 from langchain_core.prompts import ChatPromptTemplate
@@ -18,13 +19,20 @@ class LlmApi():
         with open(LOCAL_LLM_CONFIG_PATH, "r") as f:
             all_local_llm_configs = json.load(f)
 
+        chat_connection_profiles = all_local_llm_configs.get("chat_llm_connections", {})
+
         logger.info(f"Attempting LLM service connection via profile: {connection_profile}")
 
-        self.connection_config = all_local_llm_configs[connection_profile]["connection_data"]
-        self.config_profiles = all_local_llm_configs[connection_profile]["configuration_profiles"]
+        self.connection_config = chat_connection_profiles[connection_profile]["connection_data"]
+        self.config_profiles = chat_connection_profiles[connection_profile]["configuration_profiles"]
         
         self.clients = {} # Thinking and non-thinking clients will be stored here upon connection setup
         self.agents = {}  # LLM agents for different tasks will be stored here.
+
+        self.rerank_client = httpx.Client(
+            base_url=all_local_llm_configs["rerank_llm_connections"]["local_rerank_server"]["connection_data"]["base_url"],
+            timeout=httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)
+        )
 
     def create_llm_clients(self):
 
@@ -61,3 +69,11 @@ class LlmApi():
             response = llm_client.invoke(messages)
             return response
 
+    def invoke_rerank_client(self, hypothesis_premise_pairs: list[tuple[str, str]]):
+        rerank_resp = self.rerank_client.post(
+            "/rerank/score_pairs",
+            json={
+                "pairs": hypothesis_premise_pairs,
+            },
+        ).json()
+        return rerank_resp["entailment_scores"]

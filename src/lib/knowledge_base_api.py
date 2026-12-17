@@ -416,6 +416,12 @@ def is_object_in_kb(object_uri: str | rdflib.URIRef, kb: rdflib.Graph):
     out = any( any(kb.triples(pattern)) for pattern in ((object_uri, None, None), (None, None, object_uri)))
     return out
 
+def get_hash_uri_from_pydantic_model_property(pydantic_model: BaseModel, property_to_hash: str):
+    property_value = getattr(pydantic_model, property_to_hash)
+    hash_key = str(property_value)
+    hash_uri_end = hashlib.sha256(hash_key.encode("utf-8")).hexdigest()[:20]
+    return OBJECT[hash_uri_end]
+
 def get_representation_uri_from_pydantic_model(representation: Written_representation):
     if representation.representation_type == "LaTeX":
         representation.representation_type = "latex"

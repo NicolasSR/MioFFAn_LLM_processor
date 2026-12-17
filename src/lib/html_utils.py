@@ -148,6 +148,8 @@ def get_text_and_eq_per_dfs_elem(root: html.HtmlElement):
             total_text = total_text.removesuffix("\n      ")
 
         elem_dict = {
+            "html_id": el.attrib.get("id", None),
+            "html_tag": el.tag,
             "text": total_text,
             "inline_math_id": None,
             "display_math_id": None

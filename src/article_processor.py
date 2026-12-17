@@ -231,6 +231,133 @@ class ArticleProcessor():
                 text += text_and_eq["text"]
         return text
 
+    def get_chunk_text_latex_and_html_ids_by_sentence(self, chunk_id: str):
+        chunk_info = self.chunks[chunk_id]
+        sentence_list = []
+        current_sentence = ""
+        max_len = 500  # Maximum length of a sentence before splitting into multiple sentences
+        overlap = 100  # Overlap length for splitting sentences
+        current_html_ids_list = []
+        for text_and_eq in self.text_and_eq_per_dfs_elem[chunk_info["init_html_dfs_idx"]:chunk_info["end_html_dfs_idx"]+1]:
+            text = text_and_eq["text"]
+            if not text.strip():
+                continue  # Skip empty text
+            html_id = text_and_eq["html_id"]
+            sentences = re.split(r'(?<=[.!?]) +', text)
+            for sentence_idx, sentence in enumerate(sentences):
+                full_html_id = html_id+':'+str(sentence_idx)
+                current_sentence += sentence
+                current_html_ids_list.append(full_html_id)
+                if not sentence.endswith(('.', '!', '?')):
+                    continue
+                if len(current_sentence) > max_len:
+                    # Divide the sentence into multiple sentences if it exceeds the maximum length
+                    init_idx = 0
+                    while len(current_sentence[init_idx:]) > max_len:
+                        sub_sentence = current_sentence[init_idx:init_idx + max_len].strip()
+                        sentence_list.append({
+                            "text": sub_sentence,
+                            "html_ids": "|".join(current_html_ids_list),
+                        })
+                        init_idx += max_len - overlap
+                    sub_sentence = current_sentence[-max_len:].strip()
+                    sentence_list.append({
+                        "text": sub_sentence,
+                        "html_ids": "|".join(current_html_ids_list),
+                    })
+                else:
+                    sentence_list.append({
+                        "text": current_sentence.strip(),
+                        "html_ids": "|".join(current_html_ids_list)
+                    })
+                current_sentence = ""
+                current_html_ids_list = []
+        if current_sentence:
+            sentence_list.append({
+                "text": current_sentence.strip(),
+                "html_ids": "|".join(current_html_ids_list)
+            })
+
+        return sentence_list
+
+    def get_chunk_text_and_latex_by_html_element_window(self, chunk_id: str):
+        chunk_info = self.chunks[chunk_id]
+        content_windows_info_list = []
+
+        chunk_dfs_elem_info_list = self.text_and_eq_per_dfs_elem[chunk_info["init_html_dfs_idx"]:chunk_info["end_html_dfs_idx"]+1]
+
+        window_max_len = 200
+        target_overlap = 40
+
+        offset = 0
+        end = offset
+        n = len(chunk_dfs_elem_info_list)
+        window_idx = 0
+    
+        while end < n:
+            # Forward scan to find chunk limits
+            cum = 0
+            end = offset
+            next_start = None
+    
+            while end < n:
+
+                current_text = chunk_dfs_elem_info_list[end]["text"]
+                current_text_len = len(current_text.replace(" ",""))
+    
+                if cum + current_text_len > window_max_len:
+                    break
+    
+                if next_start is None and cum + current_text_len >= window_max_len-target_overlap:
+                    # Get starting point for next chunk based on overlap
+                    next_start = end+1
+                # Advance counters for total length count and chunk end
+                cum += current_text_len
+                end += 1
+                
+            if end == offset:
+                # Even a single element exceeds the window
+                # Emit one-element window anyways and no overlap for previous and next windows.
+                logger.warning(f"Window {window_idx} surpasses window ({window_max_len}). Chunk length: {current_text_len}.")
+                end += 1
+    
+            if next_start is None:
+                next_start = end
+    
+            window_elements_data = chunk_dfs_elem_info_list[offset:end]
+    
+            # Build text (concat of text content) ---
+            window_text = ""
+            window_html_ids = []
+            for el in window_elements_data:
+                window_text += el["text"]
+                window_html_ids.append(el["html_id"])
+
+            content_windows_info_list.append({
+                "text": window_text,
+                "html_ids": "|".join(window_html_ids)
+            })
+    
+            offset = next_start
+            window_idx += 1
+    
+        return content_windows_info_list
+
+    def get_text_in_html_indexes_batch(self, html_ids_batch: list[str]):
+
+        # To be more efficient, we make a html_id to dfs index dictionary first
+        html_id_to_dfs_index = {elem["html_id"]: i for i, elem in enumerate(self.text_and_eq_per_dfs_elem)}
+        
+        texts_list = []
+        for html_ids in html_ids_batch:
+            texts_list.append("")
+            for html_id_and_sentence_idx in html_ids.split("|"):
+                html_id, sentence_idx = html_id_and_sentence_idx.split(":")
+                if html_id in html_id_to_dfs_index:
+                    full_elem_text = self.text_and_eq_per_dfs_elem[html_id_to_dfs_index[html_id]]["text"]
+                    texts_list[-1] += re.split(r'(?<=[.!?]) +', full_elem_text)[int(sentence_idx)]
+        return texts_list
+
     def get_extract_text_without_math(self, extract: ExtractDict | None = None):
         if extract is None:
             if self.eoi is None:
